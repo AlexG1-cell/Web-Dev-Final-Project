@@ -9,7 +9,15 @@ npm install
 ```
 
 Copy `.env.local.example` to `.env.local` and fill it in. The example file has step-by-step
-instructions for each key. Then:
+instructions for each key. Then check the keys actually work:
+
+```powershell
+npm run check-keys
+```
+
+That makes one real request per service and tells you exactly what is wrong if either key
+fails — rejected, API not enabled, blocked by restrictions, or out of quota. It never prints
+a key. Once both pass:
 
 ```powershell
 npm run dev
