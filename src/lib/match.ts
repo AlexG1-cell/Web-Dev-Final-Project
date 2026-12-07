@@ -1,55 +1,78 @@
-// Joins a New York Times bestseller entry to a Google Books record.
+// Joins our three sources into the single Book shape the frontend sees.
 //
-// We need this because neither source is enough on its own:
-//  - the NYT knows what is popular right now, but gives us almost no detail
-//  - Google Books has covers, descriptions, genres and ratings, but no idea what is trending
+// Each source knows something the others do not:
+//   - BookRank      rankings, rating scores, awards, series, similar books
+//   - Open Library  what is being read right now
+//   - Google Books  covers, descriptions, genres, preview links
 //
-// Matching is by ISBN first, because that is exact. When that fails we fall back to
-// title and author, which is fuzzy, so we check the result before trusting it.
+// The joins are much more reliable than the old New York Times version, because
+// BookRank publishes the Google Books volume id directly. Where that id exists there
+// is no guessing at all. Only the Open Library path still needs fuzzy matching.
 
-import { findBookByIsbn, findBookByTitleAndAuthor } from "@/lib/google-books";
-import type { NytBestseller } from "@/lib/nyt-books";
+import {
+  findBookByIsbn,
+  findBookByTitleAndAuthor,
+  getBookById,
+  titlesLookLikeTheSameBook,
+} from "@/lib/google-books";
+import { findByOpenLibraryKey, getBookDetail, type BookRankEntry } from "@/lib/bookrank";
+import type { TrendingBook } from "@/lib/open-library";
 import type { Book } from "@/types/book";
 
-// Takes one bestseller and returns a full Book with the bestseller details attached.
-// Always returns something: when Google has nothing, we build a thin book from the NYT data alone.
-export async function enrichBestseller(entry: NytBestseller): Promise<Book> {
-  // Try the ISBNs first. The 13 digit one is the NYT's primary, so try it before the 10.
-  const matched =
-    (entry.isbn13 ? await findBookByIsbn(entry.isbn13) : null) ??
-    (entry.isbn10 ? await findBookByIsbn(entry.isbn10) : null) ??
-    (await matchByTitle(entry));
+// Takes a book from a BookRank ranking and fills it out with Google Books metadata.
+// Always returns something: when Google has nothing, we build a thin book from what
+// BookRank gave us, so a ranking never has a hole in it.
+export async function enrichRankedBook(entry: BookRankEntry): Promise<Book> {
+  // Fetch the full BookRank record, which is where the Google Books id lives.
+  const detail = await getBookDetail(entry.slug);
 
-  // No Google record at all, so build what we can from the NYT fields.
-  if (!matched) {
-    return fallbackBook(entry);
+  // Try the Google Books id first. This is exact, so when it works there is no doubt
+  // we have the right book.
+  let google: Book | null = null;
+  if (detail?.googleBooksId) {
+    google = await getBookById(detail.googleBooksId).catch(() => null);
   }
 
-  // Merge the two. Google wins on metadata, the NYT wins on bestseller details,
-  // and we fill any gap in Google's data with the NYT's version.
+  // No id, or the id did not resolve, so try the ISBNs BookRank knows.
+  if (!google && detail?.isbns.length) {
+    // Try a few, stopping at the first hit. Trying all of them would mean a dozen
+    // requests for one book.
+    for (const isbn of detail.isbns.slice(0, 3)) {
+      google = await findBookByIsbn(isbn).catch(() => null);
+      if (google) break;
+    }
+  }
+
+  // Still nothing, so fall back to searching by title and author.
+  if (!google) {
+    google = await findBookByTitleAndAuthor(entry.title, entry.author).catch(() => null);
+  }
+
+  // Build the thin version from BookRank alone when Google has no record at all.
+  if (!google) {
+    return fallbackFromRanking(entry, detail);
+  }
+
+  // Merge. Google wins on metadata, BookRank wins on everything it is authoritative for.
   return {
-    ...matched,
-    // Google sometimes has no description where the NYT has its one liner.
-    description: matched.description ?? entry.description,
-    // Google often has no cover, and the NYT's cover images are reliable.
-    coverUrl: matched.coverUrl ?? entry.coverUrl,
-    coverUrlLarge: matched.coverUrlLarge ?? entry.coverUrl,
-    // Carry the ISBNs over when Google did not list them.
-    isbn13: matched.isbn13 ?? entry.isbn13,
-    isbn10: matched.isbn10 ?? entry.isbn10,
-    // The whole point of the join.
-    bestseller: entry.bestseller,
+    ...google,
+    ranking: entry.ranking,
+    popularityPercentile: detail?.popularityPercentile,
+    awards: detail?.awards?.length ? detail.awards : undefined,
+    series: detail?.series,
+    // Carry over an ISBN when Google did not list one, so later lookups still work.
+    isbn13: google.isbn13 ?? detail?.isbns[0],
   };
 }
 
-// Enriches a whole list of bestsellers.
+// Enriches a whole ranking, in small batches.
 //
-// This runs in small batches rather than all at once. A list of 15 books would otherwise
-// fire 15 Google Books requests simultaneously, which gets us rate limited, and because
-// every one of those requests is cached by Next.js the second page view costs nothing anyway.
-export async function enrichBestsellers(
-  entries: NytBestseller[],
-  batchSize = 5
+// Each book costs at least one BookRank request and one Google Books request, so a
+// list of ten is twenty requests. Batching keeps us from firing them all at once and
+// getting throttled by Google. Next.js caches each one, so repeat views are free.
+export async function enrichRankedBooks(
+  entries: BookRankEntry[],
+  batchSize = 4
 ): Promise<Book[]> {
   const books: Book[] = [];
 
@@ -57,17 +80,17 @@ export async function enrichBestsellers(
   for (let index = 0; index < entries.length; index += batchSize) {
     const batch = entries.slice(index, index + batchSize);
 
-    // Enrich this chunk in parallel, and accept failures rather than losing the whole list.
-    const settled = await Promise.allSettled(batch.map(enrichBestseller));
+    // Enrich this chunk together, tolerating individual failures.
+    const settled = await Promise.allSettled(batch.map(enrichRankedBook));
 
     for (let position = 0; position < settled.length; position += 1) {
       const outcome = settled[position];
       if (outcome.status === "fulfilled") {
         books.push(outcome.value);
       } else {
-        // One book failing should not empty the home page, so log it and use the NYT data alone.
-        console.error("[match] enrichment failed:", outcome.reason);
-        books.push(fallbackBook(batch[position]));
+        // One book failing should not empty a category, so log it and fall back.
+        console.error("[match] ranked book enrichment failed:", outcome.reason);
+        books.push(fallbackFromRanking(batch[position], null));
       }
     }
   }
@@ -75,67 +98,139 @@ export async function enrichBestsellers(
   return books;
 }
 
-// The fuzzy fallback: look the book up by title and author, then check the result is plausible.
-async function matchByTitle(entry: NytBestseller): Promise<Book | null> {
-  // The NYT puts multiple authors in one string, so take the first name for the search.
-  const author = entry.author.split(/\s+and\s+|,/)[0]?.trim() ?? "";
+// Takes a trending book from Open Library and fills it out from the other two sources.
+//
+// This is the fuzzier path. Open Library gives us a work key and a pile of ISBNs but no
+// Google id, so we try the ISBNs and fall back to title and author.
+export async function enrichTrendingBook(entry: TrendingBook): Promise<Book> {
+  // Look for a Google Books record using the ISBNs.
+  //
+  // Open Library lists every edition of a work and in no useful order, so the first
+  // ISBN is frequently a translation. Taking the first hit gave us Portuguese and
+  // Chinese titles on an English language home page. So we check each hit's title
+  // against the title Open Library gave us, and keep looking when it does not match.
+  let google: Book | null = null;
+  for (const isbn of entry.isbns.slice(0, 4)) {
+    const candidate = await findBookByIsbn(isbn).catch(() => null);
+    if (candidate && titlesLookLikeTheSameBook(entry.title, candidate.title)) {
+      google = candidate;
+      break;
+    }
+  }
 
-  // Ask Google.
-  const candidate = await findBookByTitleAndAuthor(entry.title, author);
-  if (!candidate) return null;
+  // No ISBN produced a convincing match, so search by title and author instead.
+  // That path restricts to English, which is the real fix for the translation problem.
+  if (!google) {
+    const author = entry.authors[0] ?? "";
+    google = await findBookByTitleAndAuthor(entry.title, author).catch(() => null);
+  }
 
-  // Google happily returns study guides, summaries and unrelated books with similar titles,
-  // so only accept the match when the titles genuinely look like the same book.
-  return titlesLookLikeTheSameBook(entry.title, candidate.title) ? candidate : null;
-}
+  // Ask BookRank whether it ranks this book, using the Open Library work key.
+  // This is why a trending book can also show a ranking badge.
+  const detail = await findByOpenLibraryKey(entry.workKey);
 
-// Decides whether two titles are the same book.
-// Deliberately strict, because a wrong match shows the user the wrong cover and description.
-function titlesLookLikeTheSameBook(a: string, b: string): boolean {
-  const left = normalize(a);
-  const right = normalize(b);
+  // Build the thin version when Google has nothing.
+  if (!google) {
+    return fallbackFromTrending(entry, detail?.ranking ? detail : null);
+  }
 
-  // Identical after normalising is an easy yes.
-  if (left === right) return true;
-
-  // One title containing the other is usually a subtitle difference, e.g.
-  // "Demon Copperhead" against "Demon Copperhead: A Novel". Require a reasonable
-  // length so a one word title does not match everything.
-  if (left.length >= 8 && right.includes(left)) return true;
-  if (right.length >= 8 && left.includes(right)) return true;
-
-  return false;
-}
-
-// Builds a usable Book from the NYT data alone, for when Google Books has no record.
-// The id is prefixed so the frontend can tell it apart from a real Google volume id
-// and know that a details page lookup will not work for it.
-function fallbackBook(entry: NytBestseller): Book {
+  // Merge all three.
   return {
-    id: `nyt:${entry.isbn13 ?? entry.isbn10 ?? slug(entry.title)}`,
-    title: entry.title,
-    // Split the NYT's single author string into separate names.
-    authors: entry.author
-      ? entry.author.split(/\s+and\s+|,/).map((name) => name.trim()).filter(Boolean)
-      : [],
-    description: entry.description,
-    // We have no genre information from the NYT beyond the list it is on,
-    // so use the list's display name as a stand-in category.
-    categories: [entry.bestseller.listNameDisplay],
-    isbn13: entry.isbn13,
-    isbn10: entry.isbn10,
-    coverUrl: entry.coverUrl,
-    coverUrlLarge: entry.coverUrl,
-    bestseller: entry.bestseller,
+    ...google,
+    trending: entry.trending,
+    ranking: detail?.ranking,
+    popularityPercentile: detail?.popularityPercentile,
+    awards: detail?.awards?.length ? detail.awards : undefined,
+    series: detail?.series,
+    // Open Library's cover is a decent fallback when Google has none.
+    coverUrl: google.coverUrl ?? entry.coverUrl,
+    coverUrlLarge: google.coverUrlLarge ?? entry.coverUrl,
+    // Prefer Google's rating, but use Open Library's when Google has none.
+    // Both are out of 5, so no conversion is needed.
+    averageRating: google.averageRating ?? entry.ratingsAverage,
+    ratingsCount: google.ratingsCount ?? entry.ratingsCount,
   };
 }
 
-// Lowercases and strips punctuation so title comparisons are not defeated by a colon or a dash.
-function normalize(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Enriches a whole trending list, in batches, for the same reason as above.
+export async function enrichTrendingBooks(
+  entries: TrendingBook[],
+  batchSize = 4
+): Promise<Book[]> {
+  const books: Book[] = [];
+
+  for (let index = 0; index < entries.length; index += batchSize) {
+    const batch = entries.slice(index, index + batchSize);
+    const settled = await Promise.allSettled(batch.map(enrichTrendingBook));
+
+    for (let position = 0; position < settled.length; position += 1) {
+      const outcome = settled[position];
+      if (outcome.status === "fulfilled") {
+        books.push(outcome.value);
+      } else {
+        console.error("[match] trending book enrichment failed:", outcome.reason);
+        books.push(fallbackFromTrending(batch[position], null));
+      }
+    }
+  }
+
+  return books;
 }
 
-// Turns a title into something safe to use inside an id.
-function slug(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+// Builds a usable Book from BookRank data alone, for when Google Books has no record.
+//
+// The id is prefixed so the frontend can tell it is not a real Google volume id and
+// that a details page lookup will not work for it.
+function fallbackFromRanking(
+  entry: BookRankEntry,
+  detail: Awaited<ReturnType<typeof getBookDetail>>
+): Book {
+  return {
+    id: `bookrank:${entry.slug}`,
+    title: entry.title,
+    // BookRank gives one author string, so split it into names.
+    authors: entry.author ? splitAuthors(entry.author) : [],
+    // We have no genre list, so use the category the book was ranked in.
+    categories: [entry.ranking.categoryDisplay],
+    isbn13: detail?.isbns[0],
+    publishedDate: entry.year ? String(entry.year) : undefined,
+    ranking: entry.ranking,
+    popularityPercentile: detail?.popularityPercentile,
+    awards: detail?.awards?.length ? detail.awards : undefined,
+    series: detail?.series,
+  };
+}
+
+// Builds a usable Book from Open Library data alone.
+function fallbackFromTrending(
+  entry: TrendingBook,
+  detail: Awaited<ReturnType<typeof findByOpenLibraryKey>>
+): Book {
+  return {
+    id: `openlibrary:${entry.workKey}`,
+    title: entry.title,
+    authors: entry.authors,
+    // Open Library's trending response carries no subjects, and the ranking category
+    // is the only genre-like label we have, so use it when there is one.
+    categories: detail?.ranking ? [detail.ranking.categoryDisplay] : [],
+    isbn13: entry.isbns[0],
+    publishedDate: entry.year ? String(entry.year) : undefined,
+    coverUrl: entry.coverUrl,
+    coverUrlLarge: entry.coverUrl,
+    averageRating: entry.ratingsAverage,
+    ratingsCount: entry.ratingsCount,
+    trending: entry.trending,
+    ranking: detail?.ranking,
+    popularityPercentile: detail?.popularityPercentile,
+    awards: detail?.awards?.length ? detail.awards : undefined,
+    series: detail?.series,
+  };
+}
+
+// Splits one author string into separate names.
+function splitAuthors(value: string): string[] {
+  return value
+    .split(/\s+and\s+|,/)
+    .map((name) => name.trim())
+    .filter(Boolean);
 }

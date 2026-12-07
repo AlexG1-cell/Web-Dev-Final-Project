@@ -1,41 +1,67 @@
 // GET /api/trending
 //
-// Returns the books currently trending, grouped by bestseller category.
-// This is the route behind the home page.
+// Returns the books to show on the home page. There are two different things here,
+// and the UI should present them differently because they mean different things:
+//
+//   "trending"  what people are reading right now, from Open Library. Live, weekly.
+//   "ranked"    the best rated books per category, from BookRank. A monthly snapshot.
+//
+// The old version of this route returned New York Times bestseller lists. That API
+// became unavailable to us, so this is the replacement. The important difference is
+// that neither source measures sales, so nothing here should be labelled a bestseller.
 //
 // Query parameters:
-//   category   one of the featured list names, to fetch a single category
-//   limit      how many books per category               (default 10, max 15)
-//
-// With no category it returns every featured list, which is what the home page wants.
+//   view       trending | ranked | both                  (default both)
+//   category   one of the featured categories, for the ranked view
+//   period     daily | weekly, for the trending view     (default weekly)
+//   limit      how many books per list                   (default 10, max 20)
 
 import { z } from "zod";
 import { fail, ok } from "@/lib/api";
-import { enrichBestsellers } from "@/lib/match";
-import { FEATURED_LISTS, getBestsellerList, getBestsellerLists } from "@/lib/nyt-books";
+import {
+  BOOKRANK_ATTRIBUTION,
+  FEATURED_CATEGORIES,
+  getRanking,
+  getRankings,
+} from "@/lib/bookrank";
+import { enrichRankedBooks, enrichTrendingBooks } from "@/lib/match";
+import { getTrending } from "@/lib/open-library";
 import { buildPopularCategories, computeTrendScore } from "@/lib/trend-score";
-import type { Book } from "@/types/book";
+import type { Book, BookSource } from "@/types/book";
 
-// The valid featured list names, pulled straight from the list definition
-// so adding a category in one place is enough.
-const LIST_NAMES = FEATURED_LISTS.map((list) => list.name);
+// The valid category names, taken from the definition so adding one is a one line change.
+const CATEGORY_NAMES = FEATURED_CATEGORIES.map((entry) => entry.category);
 
 // What a valid request looks like.
 const querySchema = z.object({
-  // Which category to fetch. Omit for all of them.
-  category: z.enum(LIST_NAMES as [string, ...string[]]).optional(),
-  // How many books per category. NYT lists run to 15, so that is the ceiling.
-  limit: z.coerce.number().int().min(1).max(15).default(10),
+  // Which of the two lists to return.
+  view: z.enum(["trending", "ranked", "both"]).default("both"),
+  // Which category to rank. Omit for all the featured ones.
+  category: z.enum(CATEGORY_NAMES as [string, ...string[]]).optional(),
+  // Which trending window to use.
+  period: z.enum(["daily", "weekly"]).default("weekly"),
+  // How many books per list.
+  limit: z.coerce.number().int().min(1).max(20).default(10),
 });
 
-// One category of trending books, as the response returns it.
-interface TrendingCategory {
-  // The machine readable list name, for linking to the category.
-  listName: string;
-  // The name to show the user.
+// One category of ranked books, as the response returns it.
+interface RankedCategory {
+  category: string;
   display: string;
-  // The books, already scored and ordered.
   books: Book[];
+}
+
+// The whole response body.
+interface TrendingResponse {
+  // What is being read right now. Empty when the caller asked for the ranked view only.
+  trending: Book[];
+  // The best rated books per category. Empty when the caller asked for trending only.
+  ranked: RankedCategory[];
+  // Where this data came from, which the UI is required to display for BookRank.
+  attribution: {
+    bookrank: typeof BOOKRANK_ATTRIBUTION;
+    openLibrary: { text: string; url: string };
+  };
 }
 
 export async function GET(request: Request) {
@@ -44,47 +70,77 @@ export async function GET(request: Request) {
     const params = Object.fromEntries(new URL(request.url).searchParams);
     const input = querySchema.parse(params);
 
-    // Fetch the raw bestseller entries, either one list or all the featured ones.
-    const rawLists = input.category
-      ? [
-          {
-            listName: input.category,
-            display:
-              FEATURED_LISTS.find((list) => list.name === input.category)?.display ??
-              input.category,
-            books: await getBestsellerList(input.category),
-          },
-        ]
-      : await getBestsellerLists(LIST_NAMES);
+    // Work out which halves we need.
+    const wantTrending = input.view === "trending" || input.view === "both";
+    const wantRanked = input.view === "ranked" || input.view === "both";
 
-    // Pair each bestseller with its Google Books record, so we have covers and genres.
-    // Trim to the requested limit first, so we are not making Google calls for books
-    // we are about to throw away.
-    const enriched: TrendingCategory[] = [];
-    for (const list of rawLists) {
-      const books = await enrichBestsellers(list.books.slice(0, input.limit));
-      enriched.push({ listName: list.listName, display: list.display, books });
+    // Fetch the raw lists. The two sources are independent, so run them together.
+    const [trendingRaw, rankedRaw] = await Promise.all([
+      wantTrending ? getTrending(input.period, input.limit) : Promise.resolve([]),
+      wantRanked
+        ? input.category
+          ? getRanking(input.category, input.limit).then((books) => [
+              {
+                category: input.category as string,
+                display:
+                  FEATURED_CATEGORIES.find((entry) => entry.category === input.category)
+                    ?.display ?? (input.category as string),
+                books,
+              },
+            ])
+          : getRankings(FEATURED_CATEGORIES, input.limit)
+        : Promise.resolve([]),
+    ]);
+
+    // Fill both out with Google Books metadata.
+    const trending = await enrichTrendingBooks(trendingRaw);
+
+    const ranked: RankedCategory[] = [];
+    for (const list of rankedRaw) {
+      ranked.push({
+        category: list.category,
+        display: list.display,
+        books: await enrichRankedBooks(list.books),
+      });
     }
 
-    // Work out which genres are common across everything trending right now.
-    // This feeds the "in a genre that is popular now" factor, so it has to be computed
-    // from the whole set before we score any individual book.
-    const everyBook = enriched.flatMap((list) => list.books);
+    // Work out which genres are common across everything we fetched. This feeds the
+    // "in a genre that is popular now" factor, so it has to be computed from the whole
+    // set before any individual book is scored.
+    const everyBook = [...trending, ...ranked.flatMap((list) => list.books)];
     const popularCategories = buildPopularCategories(everyBook);
 
-    // Score every book, then order each category by score rather than by raw NYT rank.
-    // The scores are what the home page is actually sorting on, so a book that is number 4
-    // but surging can sit above a number 2 that has been there for a year.
-    const scored = enriched.map((list) => ({
-      ...list,
-      books: list.books
-        .map((book) => ({ ...book, trendScore: computeTrendScore(book, { popularCategories }) }))
-        .sort((a, b) => (b.trendScore?.value ?? 0) - (a.trendScore?.value ?? 0)),
-    }));
+    // Score everything.
+    //
+    // Note what is deliberately not happening here: the ranked lists keep BookRank's own
+    // order rather than being re-sorted by our score. BookRank already ranked them, and
+    // re-ordering a ranking labelled "3rd in Fantasy" would show the user a list whose
+    // numbers jump around. The trending list keeps Open Library's order for the same reason.
+    const score = (book: Book): Book => ({
+      ...book,
+      trendScore: computeTrendScore(book, { popularCategories }),
+    });
 
-    // Cache for six hours. The NYT lists only change weekly, and this response costs
-    // one NYT call plus a Google call per book, so it is the most expensive thing we serve.
-    return ok(scored, { sources: ["nyt", "google-books"] }, 21600);
+    const body: TrendingResponse = {
+      trending: trending.map(score),
+      ranked: ranked.map((list) => ({ ...list, books: list.books.map(score) })),
+      attribution: {
+        bookrank: BOOKRANK_ATTRIBUTION,
+        openLibrary: {
+          text: "Trending data from Open Library",
+          url: "https://openlibrary.org",
+        },
+      },
+    };
+
+    // Work out which sources actually contributed, for the meta block.
+    const sources: BookSource[] = ["google-books"];
+    if (wantRanked) sources.push("bookrank");
+    if (wantTrending) sources.push("open-library");
+
+    // Cache for three hours. The trending list is the faster moving half and it only
+    // shifts daily, while this response costs a lot of upstream requests to build.
+    return ok(body, { sources }, 10800);
   } catch (error) {
     return fail(error);
   }

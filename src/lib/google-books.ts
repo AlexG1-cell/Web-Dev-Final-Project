@@ -64,6 +64,12 @@ export interface SearchOptions {
   offset?: number;
   // Whether to sort by newest instead of by relevance.
   orderBy?: "relevance" | "newest";
+  // Restrict results to one language, as a two letter code such as "en".
+  //
+  // This matters more than it looks. A popular book has editions in dozens of
+  // languages sharing the same work, and without this we regularly matched the
+  // Portuguese or Chinese edition and showed the user a title they cannot read.
+  langRestrict?: string;
 }
 
 // Searches Google Books and returns our Book shape.
@@ -95,6 +101,11 @@ export async function searchBooks(
       "publishedDate,pageCount,averageRating,ratingsCount,industryIdentifiers,imageLinks," +
       "previewLink,infoLink))",
   });
+
+  // Narrow to one language when asked.
+  if (options.langRestrict) {
+    params.set("langRestrict", options.langRestrict);
+  }
 
   // Add the key when we have one. Without it Google still answers but rate limits by IP.
   if (hasGoogleBooksApiKey()) {
@@ -145,31 +156,57 @@ export async function getBookById(id: string): Promise<Book> {
   return book;
 }
 
-// Looks up a book by ISBN. This is how we attach Google's cover and description
-// to a book the New York Times told us about, since the NYT gives us an ISBN but no cover.
+// Looks up a book by ISBN. This is how we attach Google's cover and description to a
+// book that BookRank or Open Library told us about, since neither carries good metadata.
 export async function findBookByIsbn(isbn: string): Promise<Book | null> {
   // Strip anything that is not a digit or an X, since ISBNs arrive with dashes and spaces.
   const cleaned = isbn.replace(/[^0-9Xx]/g, "");
   if (cleaned.length !== 10 && cleaned.length !== 13) return null;
 
   // Search with the isbn prefix, asking for a single result.
+  // No language restriction here: an ISBN identifies one specific edition, so
+  // filtering by language would just turn a correct match into no match at all.
   const { books } = await searchBooks({ query: cleaned, field: "isbn", limit: 1 });
 
   // Return the one match, or null when Google has never heard of it.
   return books[0] ?? null;
 }
 
+// Decides whether two titles are plausibly the same book.
+//
+// Deliberately strict, because a wrong match shows the user the wrong cover and
+// description. Exported because the matching layer needs the same test when checking
+// that an ISBN hit is really the book it was looking for.
+export function titlesLookLikeTheSameBook(a: string, b: string): boolean {
+  const left = normalize(a);
+  const right = normalize(b);
+
+  // Identical after normalising is an easy yes.
+  if (left === right) return true;
+
+  // One containing the other is usually just a subtitle difference, such as
+  // "Atomic Habits" against "Atomic Habits: How to Build Good Habits". Require a
+  // reasonable length so a one word title does not match everything in the catalogue.
+  if (left.length >= 8 && right.includes(left)) return true;
+  if (right.length >= 8 && left.includes(right)) return true;
+
+  return false;
+}
+
 // Looks up a book by title and author, used when an ISBN match fails.
 // This is deliberately fuzzy, so the caller should sanity check the result.
 export async function findBookByTitleAndAuthor(
   title: string,
-  author: string
+  author: string,
+  langRestrict = "en"
 ): Promise<Book | null> {
   // Build a scoped query hitting both fields at once.
   const query = `intitle:${quote(title)}${author ? ` inauthor:${quote(author)}` : ""}`;
 
   // Ask for a few results rather than one, so we can pick the best title match.
-  const { books } = await searchBooks({ query, limit: 5 });
+  // English by default, since searching a title in English and getting back the
+  // Spanish edition is the usual failure here.
+  const { books } = await searchBooks({ query, limit: 5, langRestrict });
   if (books.length === 0) return null;
 
   // Prefer an exact title match when one exists, since Google often returns study guides first.

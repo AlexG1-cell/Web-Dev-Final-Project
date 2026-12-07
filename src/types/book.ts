@@ -14,7 +14,12 @@ export const READING_STATUSES: ReadingStatus[] = [
 ];
 
 // Where a piece of book information originally came from.
-export type BookSource = "google-books" | "nyt";
+//
+// We use three sources, each for what it is actually good at:
+//  - google-books  covers, descriptions, genres, ISBNs, preview links
+//  - bookrank      category rankings and a rating score built from several sites
+//  - open-library  what people are reading right now
+export type BookSource = "google-books" | "bookrank" | "open-library";
 
 // The one book shape the frontend ever sees.
 // Google Books and the New York Times both get converted into this before leaving the backend.
@@ -51,30 +56,71 @@ export interface Book {
   previewLink?: string;
   // Link to the Google Books info page.
   infoLink?: string;
-  // Bestseller details, only present when this book is currently on a New York Times list.
-  bestseller?: BestsellerInfo;
+  // Where this book sits in a BookRank category ranking. Missing for most books,
+  // because BookRank only ranks a few thousand titles.
+  ranking?: RankingInfo;
+  // Whether this book is being read a lot right now, according to Open Library.
+  // Missing unless the book actually appears on a trending list.
+  trending?: TrendingInfo;
+  // How popular the book is overall, as a percentile among everything BookRank tracks.
+  popularityPercentile?: number;
+  // Prizes and notable lists the book has appeared on, straight from BookRank.
+  awards?: string[];
+  // The series this book belongs to, when it is part of one.
+  series?: SeriesInfo;
   // The computed popularity score. Only attached on routes that bother to compute it.
   trendScore?: TrendScore;
 }
 
-// What we know about a book's place on a New York Times bestseller list.
-export interface BestsellerInfo {
-  // The machine readable list name, e.g. "hardcover-fiction".
-  listName: string;
-  // The human readable list name, e.g. "Hardcover Fiction".
-  listNameDisplay: string;
-  // Position on the list this week. 1 is the top.
+// The series a book belongs to, so the UI can offer the rest of the books in order.
+export interface SeriesInfo {
+  // The series name, e.g. "The Stormlight Archive".
+  title: string;
+  // Which book in the series this is. 1 is the first.
+  position?: number;
+  // How many books are in the series in total.
+  volumes?: number;
+}
+
+// Where a book sits in one of BookRank's category rankings.
+//
+// This is a quality ranking, not a sales chart. It says "this is one of the best rated
+// fantasy books", not "this sold the most copies last week". The UI wording should
+// reflect that, otherwise it reads as a bestseller list and it is not one.
+export interface RankingInfo {
+  // The machine readable category, e.g. "fantasy".
+  category: string;
+  // The category name to show the user, e.g. "Fantasy".
+  categoryDisplay: string;
+  // Position in that category. 1 is the best rated.
   rank: number;
-  // Position on the list last week. 0 means it was not on the list last week.
-  rankLastWeek: number;
-  // How many weeks it has been on the list. 0 or 1 means it is new.
-  weeksOnList: number;
-  // The date the list itself was published, so we can tell the user how fresh this is.
-  listPublishedDate: string;
-  // True when the book was not on last week's list.
-  isNewThisWeek: boolean;
-  // How the book moved since last week, for showing an up or down arrow.
-  rankChange: "up" | "down" | "same" | "new";
+  // How many books are ranked in the category, so the UI can say "3rd of 1549".
+  outOf: number;
+  // The rating score out of 10, a Bayesian weighted average across several rating sites.
+  score: number;
+  // How many ratings that score is based on.
+  ratings: number;
+  // How much to trust the score, 0 to 1. Low means few ratings, so treat the score gently.
+  confidence: number;
+  // The date of the BookRank data snapshot. It is refreshed monthly, not weekly.
+  snapshot: string;
+  // A link to the book on BookRank. Their licence is CC-BY, so attribution is required
+  // wherever we show their score, not optional.
+  sourceUrl: string;
+}
+
+// Whether a book is being read a lot right now, from Open Library's trending lists.
+//
+// This is the closest thing we have to the "what is hot this week" signal, and it is
+// reader activity on one site rather than sales, so it is a weaker signal than a sales
+// chart would be. It is still the only live signal in the whole system.
+export interface TrendingInfo {
+  // Position on the trending list. 1 is the most read.
+  position: number;
+  // Which window the list covers.
+  period: "daily" | "weekly";
+  // The Open Library work key, so the UI can link out.
+  workKey: string;
 }
 
 // The popularity score plus the reasons behind it.
@@ -92,15 +138,16 @@ export interface TrendScore {
 export interface TrendFactor {
   // Which factor this is, for the UI to pick an icon.
   key:
-    | "bestseller-rank"
-    | "list-category"
-    | "weeks-on-list"
-    | "new-to-list"
+    | "category-rank"
+    | "rating-score"
+    | "rating-confidence"
     | "ratings-count"
-    | "average-rating"
+    | "popularity"
+    | "trending-now"
+    | "award"
     | "publication-recency"
     | "similar-to-popular";
-  // A short sentence the UI can show as-is, e.g. "Number 3 on Hardcover Fiction".
+  // A short sentence the UI can show as-is, e.g. "3rd best rated of 1549 in Fantasy".
   label: string;
   // How many points this factor contributed. Can be negative.
   points: number;
@@ -116,7 +163,12 @@ export interface RecommendationReason {
     | "shared-subject"
     | "keyword-match"
     | "popular-in-genre"
-    | "trending-now";
+    | "trending-now"
+    // BookRank publishes its own "readers also rated highly" list per book, which is
+    // a much better starting point than anything we could work out from genres alone.
+    | "similar-on-bookrank"
+    // The next or previous book in a series the user is already reading.
+    | "same-series";
   // The specific thing that matched, e.g. the author name or the genre.
   value: string;
   // A ready to display sentence, e.g. "Also by Tana French".

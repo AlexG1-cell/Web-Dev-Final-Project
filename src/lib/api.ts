@@ -67,7 +67,8 @@ export function ok<T>(data: T, meta?: ApiMeta, cacheSeconds?: number) {
 
   // When the caller says this data is safe to cache, tell the CDN how long for.
   // stale-while-revalidate lets Vercel serve the old copy instantly while fetching a new one,
-  // which matters a lot for the NYT lists since they only change once a week.
+  // which matters most for the trending and ranking routes, since each one costs many
+  // upstream requests to rebuild.
   if (cacheSeconds && cacheSeconds > 0) {
     response.headers.set(
       "Cache-Control",

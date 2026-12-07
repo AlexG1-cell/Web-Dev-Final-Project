@@ -2,37 +2,52 @@
 
 What exists, how to run it, and what the frontend can rely on.
 
+## Data sources
+
+The project proposal planned to use the **New York Times Books API** for bestseller data.
+Nobody in the group could create a developer account — registration returned "your email has
+not been allowlisted" for every one of us — so it was replaced. Three sources now:
+
+| Source | Gives us | Key needed |
+| --- | --- | --- |
+| [Google Books](https://developers.google.com/books) | covers, descriptions, genres, ISBNs, preview links | yes |
+| [BookRank](https://openbookrank.com) | category rankings, rating scores, awards, series, similar books | **no** |
+| [Open Library](https://openlibrary.org) | what people are reading right now | **no** |
+
+Two of the three need no key or account at all. That was deliberate after being blocked twice.
+
+### What changed because of the swap
+
+- **No sales data anywhere.** Nothing in the app should be labelled a bestseller. BookRank
+  ranks by *rating*, Open Library by *reader activity*. Neither measures copies sold.
+- **No week-to-week movement.** The old score used bestseller rank, weeks on list and rank
+  change. None of that exists now. BookRank is a monthly snapshot; the only live signal in
+  the whole system is the Open Library trending position.
+- **Rankings are sparse.** BookRank covers about 15,900 books and ranks roughly a third of
+  them. Most books a user searches for will have no ranking. This is expected, not a bug.
+- **BookRank is CC BY 4.0.** Attribution is required wherever a score or rank is displayed.
+  `/api/trending` and `/api/books/[id]` both return the exact wording to show.
+
 ## Setup
 
 ```powershell
 npm install
 ```
 
-Copy `.env.local.example` to `.env.local` and fill it in. The example file has step-by-step
-instructions for each key. Then check the keys actually work:
+Copy `.env.local.example` to `.env.local` and add a Google Books key. Then:
 
 ```powershell
 npm run check-keys
 ```
 
-That makes one real request per service and tells you exactly what is wrong if either key
-fails — rejected, API not enabled, blocked by restrictions, or out of quota. It never prints
-a key. Once both pass:
+That makes one real request to each of the three sources and says what is wrong if any
+fails. It never prints a key. Once it passes:
 
 ```powershell
 npm run dev
 ```
 
-Search works with no keys at all. Trending needs the NYT key. The user routes will need
-Firebase, which is not built yet.
-
-Checks:
-
-```powershell
-npm run typecheck
-npm run lint
-npm run build
-```
+Checks: `npm run typecheck`, `npm run lint`, `npm run build`.
 
 ## Layout
 
@@ -42,46 +57,24 @@ npm run build
 | `src/lib/env.ts` | Reads environment variables. The only file touching `process.env`. |
 | `src/lib/api.ts` | Response envelope and error handling. Every route returns through here. |
 | `src/lib/http.ts` | `fetch` wrapper with a timeout and clear upstream errors. |
-| `src/lib/google-books.ts` | Google Books client. Converts their shape into our `Book`. |
-| `src/lib/nyt-books.ts` | New York Times client. Bestseller lists and rank details. |
-| `src/lib/match.ts` | Joins an NYT entry to a Google Books record. |
-| `src/lib/trend-score.ts` | The trend score and its factors. |
+| `src/lib/google-books.ts` | Google Books client, normalized to our `Book` shape. |
+| `src/lib/bookrank.ts` | BookRank client. Rankings, scores, awards, series, similar. |
+| `src/lib/open-library.ts` | Open Library client. The live trending lists. |
+| `src/lib/match.ts` | Joins all three sources into one `Book`. |
+| `src/lib/trend-score.ts` | The BookMatch score and its factors. |
 | `src/app/api/**` | The route handlers. |
 
 ## Response shape
 
-Every route returns one of two things, so the frontend writes one handler.
-
-Success:
-
-```json
-{
-  "ok": true,
-  "data": {},
-  "meta": { "total": 120, "offset": 0, "limit": 20, "hasMore": true }
-}
-```
-
-Failure:
-
-```json
-{
-  "ok": false,
-  "error": {
-    "code": "bad-request",
-    "message": "Some of those values are not valid.",
-    "fields": { "q": "Enter something to search for." }
-  }
-}
-```
+Success: `{ "ok": true, "data": ..., "meta": { ... } }`
+Failure: `{ "ok": false, "error": { "code": ..., "message": ..., "fields": { ... } } }`
 
 Error codes: `bad-request`, `unauthorized`, `forbidden`, `not-found`, `rate-limited`,
 `upstream-error`, `config-error`, `internal-error`.
 
-`message` is always safe to show a user. `fields` only appears on validation failures and
-maps the request field name to what was wrong with it.
+`message` is always safe to show a user. `fields` only appears on validation failures.
 
-## Routes built so far
+## Routes
 
 ### `GET /api/search`
 
@@ -92,68 +85,75 @@ maps the request field name to what was wrong with it.
 | `limit` | 1 to 40 | 20 |
 | `offset` | 0 to 1000 | 0 |
 | `sort` | `relevance`, `newest`, `rating`, `date` | `relevance` |
-| `genre` | category contains this text | — |
-| `author` | author name contains this text | — |
+| `genre`, `author` | substring match | — |
 | `minRating` | 0 to 5 | — |
 | `from` / `to` | publication year range | — |
 
 Returns `Book[]`.
 
-```
-/api/search?q=project+hail+mary
-/api/search?q=tana+french&field=author&sort=rating
-/api/search?q=mystery&field=subject&minRating=4&from=2020
-```
-
 ### `GET /api/trending`
 
 | Parameter | Values | Default |
 | --- | --- | --- |
-| `category` | `hardcover-fiction`, `hardcover-nonfiction`, `young-adult-hardcover`, `business-books` | all four |
-| `limit` | 1 to 15 per category | 10 |
+| `view` | `trending`, `ranked`, `both` | `both` |
+| `category` | `fantasy`, `science-fiction`, `crime`, `literary-fiction`, `young-adult`, `business` | all |
+| `period` | `daily`, `weekly` | `weekly` |
+| `limit` | 1 to 20 | 10 |
 
-Returns `{ listName, display, books }[]`, each book carrying `bestseller` and `trendScore`,
-ordered by score rather than raw NYT rank.
+Returns `{ trending: Book[], ranked: { category, display, books }[], attribution }`.
+
+**These two lists mean different things and the UI must say so.** `trending` is what people
+are reading this week. `ranked` is what is best rated in a category, from a monthly snapshot.
+Presenting them identically would be misleading.
+
+Neither list is re-sorted by our own score — BookRank and Open Library already ordered them,
+and re-ordering a list whose badges say "3rd in Fantasy" would make the numbers jump around.
 
 ### `GET /api/books/[id]`
 
-The `id` is a Google Books volume id. Returns one `Book` with `trendScore`, and with
-`bestseller` attached when the book is currently on one of the four featured lists.
+The `id` is a Google Books volume id. Returns `{ book, attribution }`, the book carrying
+`trendScore`, plus `ranking`, `trending`, `series`, `awards` and `popularityPercentile`
+where they exist.
 
-Books the NYT knows about but Google does not get a made-up id starting `nyt:`. Those have
-no detail page, and this route rejects them with `bad-request`. The frontend should not link
-to a detail page for an id starting `nyt:`.
+Books our sources know but Google does not get a made-up id starting `bookrank:` or
+`openlibrary:`. Those have no detail page and this route rejects them. **The frontend must
+not link to a detail page for an id with either prefix.**
 
 ## Things the frontend needs to know
 
-- **Almost every field on `Book` is optional.** Covers, descriptions, categories and ratings
-  are missing constantly. Every component needs a defined look for the missing case.
-- **`authors` and `categories` are always arrays**, empty rather than absent, so `.map` and
-  `.join` are always safe.
-- **`publishedDate` is not a parseable date.** It can be `2024`, `2024-05` or `2024-05-14`.
-  Do not hand it to `new Date()`.
+- **Almost every field on `Book` is optional**, `ranking` and `trending` especially. Most
+  books have neither. Every component needs a defined look for the missing case.
+- **`authors` and `categories` are always arrays**, empty rather than absent.
+- **`publishedDate` is not parseable.** It can be `2024`, `2024-05` or `2024-05-14`. Do not
+  hand it to `new Date()`.
+- **Two different rating scales.** `ranking.score` is out of 10 (BookRank, pooled across
+  sites). `averageRating` is out of 5 (Google Books). Do not mix them in one component.
+- **`ranking.outOf` is 0 on the detail route** — the single-book endpoint does not report
+  category size. Hide the "of N" when it is 0.
+- **`ranking.confidence` matters.** Below 0.8 the score rests on few ratings; the trend score
+  already penalises this, and the UI should probably show a quieter badge too.
 - **`sort=rating` and `sort=date` sort the current page, not the whole result set.** Google
-  only orders by relevance or newest, so our sorting runs on the 20 results we were handed.
-  This is a real limitation, not a bug to fix in the frontend.
-- **`trendScore.factors` is already sorted biggest first**, so the UI can take the top two or
-  three without sorting.
-- **Rate limits.** The NYT allows roughly 5 requests a minute and 500 a day per key, shared
-  across the group. `/api/trending` is cached for six hours and the lists only change weekly,
-  so do not add cache-busting query parameters to it during development.
+  only orders by relevance or newest. A real limitation, not a frontend bug.
+- **`trendScore.factors` is already sorted biggest first.** Take the top two or three.
+- **A book's score on the detail page can be a few points below its score on the home page.**
+  The "popular genre" factor needs the full trending set, which the detail route does not
+  fetch. Expected.
 
 ## Not built yet
 
-- Recommendations engine and `/api/recommendations`
-- Firebase Admin setup, auth verification, Firestore access
+- Recommendations engine and `/api/recommendations` — BookRank's `similar` list and the
+  `series` data are the obvious starting points, and both are already parsed.
+- Firebase Admin, auth verification, Firestore access
 - `/api/library`, `/api/ratings`, `/api/dashboard`
 - Firestore security rules
 - Tests on the trend score
 
-## Tuning the trend score
+## Tuning the score
 
-All the weights are in one object at the top of `src/lib/trend-score.ts`. They total more
-than 100 on purpose, because almost no book scores well on everything, and the final value is
-clamped to 0 to 100. Change the numbers there, not the scoring functions.
+All weights sit in one object at the top of `src/lib/trend-score.ts`. They total more than
+100 on purpose; the final value is clamped to 0–100.
 
-Current weights: bestseller rank 40, weeks on list 15, new to list 15, ratings count 15,
-average rating 10, publication recency 10, similar to popular 10, list category 5.
+Category rank 30, rating score 20, trending now 20, ratings count 12, popularity 8,
+publication recency 8, similar-to-popular 8, award 6, and a low-confidence **penalty** of up
+to 12. That last one is the only factor that subtracts: without it a book with 51 ratings
+could outrank one with 4,000 because its small sample happened to average higher.

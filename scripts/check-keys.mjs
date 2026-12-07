@@ -1,15 +1,14 @@
-// Checks whether the API keys in .env.local actually work.
+// Checks whether the project's data sources actually work.
 //
 // Run it with:  npm run check-keys
 //
-// It makes one small real request per service and reports what happened in plain words,
-// so a wrong or unactivated key shows up here instead of as a confusing error in the app.
+// Google Books is the only source needing a key. BookRank and Open Library need none,
+// but we check them anyway, because "the home page is empty" is otherwise a mystery.
 //
 // Nothing in this script prints a key. It only ever reports the length and the last
 // four characters, which is enough to tell two keys apart without exposing either.
 
-// Pull the keys out of the environment. The npm script loads .env.local for us.
-const nytKey = process.env.NYT_BOOKS_API_KEY?.trim();
+// Pull the key out of the environment. The npm script loads .env.local for us.
 const googleKey = process.env.GOOGLE_BOOKS_API_KEY?.trim();
 
 // Terminal colour codes, so the pass and fail lines are easy to pick out.
@@ -68,75 +67,71 @@ async function get(url) {
   }
 }
 
-// Tests the New York Times key by fetching one bestseller list.
-async function checkNyt() {
-  const service = "New York Times Books";
-
-  // Nothing to test.
-  if (!nytKey) {
-    missing(
-      service,
-      "Set NYT_BOOKS_API_KEY in .env.local. Get a key at developer.nytimes.com: " +
-        "sign in, open the user menu > Apps > + New App, switch the Books API toggle on, save."
-    );
-    return;
-  }
-
-  // Ask for the current hardcover fiction list, the smallest useful request.
-  const url =
-    "https://api.nytimes.com/svc/books/v3/lists/current/hardcover-fiction.json" +
-    `?api-key=${encodeURIComponent(nytKey)}`;
+// Tests BookRank, which supplies the category rankings and rating scores.
+// It needs no key, so a failure here means the service is down or unreachable.
+async function checkBookRank() {
+  const service = "BookRank          ";
 
   let result;
   try {
-    result = await get(url);
+    result = await get("https://openbookrank.com/api/v1/rankings/fantasy.json");
   } catch (error) {
     problem(service, `could not reach the API (${error.message})`, "Check your internet connection.");
     return;
   }
 
-  // 401 means the key itself was rejected.
-  if (result.status === 401) {
-    problem(
-      service,
-      `key rejected (${describeKey(nytKey)})`,
-      "Copy the key again from developer.nytimes.com. Watch for a missing character or a trailing space."
-    );
-    return;
-  }
-
-  // 403 usually means the key is valid but the Books API was never switched on for the app.
-  if (result.status === 403) {
-    problem(
-      service,
-      "key accepted but the Books API is not enabled for it",
-      "On developer.nytimes.com open your app and switch the Books API toggle on, then save."
-    );
-    return;
-  }
-
-  // 429 means the key works, we are just over the limit. Worth reporting as a pass with a note.
-  if (result.status === 429) {
-    pass(service, "key is valid, but the rate limit is currently hit (5 a minute, 500 a day)");
-    return;
-  }
-
-  // Anything else in the error range is unexpected.
   if (result.status !== 200) {
-    problem(service, `unexpected response ${result.status}`, result.text.slice(0, 200));
+    problem(
+      service,
+      `unexpected response ${result.status}`,
+      "No key is needed here, so this usually means the service is down. Try again later."
+    );
     return;
   }
 
-  // Count the books so the pass line says something concrete.
-  const books = result.json?.results?.books;
-  if (!Array.isArray(books) || books.length === 0) {
-    problem(service, "the API answered but returned no books", "Possibly a temporary problem at the NYT.");
+  // Confirm we got a real ranking back.
+  const items = result.json?.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    problem(service, "the API answered but returned no ranked books", null);
     return;
   }
 
-  // Report the list date too, which tells you how fresh the data is.
-  const published = result.json?.results?.published_date ?? "unknown date";
-  pass(service, `${books.length} books on the current hardcover fiction list, published ${published}`);
+  // Report the snapshot date, which tells you how fresh the rankings are.
+  const snapshot = result.json?.snapshot ?? "unknown date";
+  pass(service, `${items.length} ranked books in Fantasy, snapshot ${snapshot} (no key needed)`);
+}
+
+// Tests Open Library, which supplies the live trending list.
+// Also needs no key.
+async function checkOpenLibrary() {
+  const service = "Open Library      ";
+
+  let result;
+  try {
+    result = await get("https://openlibrary.org/trending/weekly.json?limit=3");
+  } catch (error) {
+    problem(service, `could not reach the API (${error.message})`, "Check your internet connection.");
+    return;
+  }
+
+  if (result.status !== 200) {
+    problem(
+      service,
+      `unexpected response ${result.status}`,
+      "No key is needed here, so this usually means the service is down. Try again later."
+    );
+    return;
+  }
+
+  const works = result.json?.works;
+  if (!Array.isArray(works) || works.length === 0) {
+    problem(service, "the API answered but returned no trending books", null);
+    return;
+  }
+
+  // Name the top book, so the pass line proves the data is real.
+  const top = works[0]?.title ?? "unknown";
+  pass(service, `trending works, currently number 1 is "${top}" (no key needed)`);
 }
 
 // Tests the Google Books key by searching for one book.
@@ -168,7 +163,12 @@ async function checkGoogle() {
   // Google reports most key problems as a 400 with a reason in the body.
   if (result.status === 400) {
     const reason = result.json?.error?.message ?? result.text.slice(0, 200);
-    problem(service, `request rejected: ${reason}`, "Usually a malformed or mistyped key.");
+    problem(
+      service,
+      `request rejected: ${reason}`,
+      `Usually a malformed or mistyped key. Yours is ${describeKey(googleKey)}; ` +
+        "a Google API key normally starts AIza and runs about 39 characters."
+    );
     return;
   }
 
@@ -228,20 +228,21 @@ async function checkGoogle() {
   pass(service, `search works, first result "${title}"`);
 }
 
-// Run both checks and summarise.
-console.log("\nChecking the API keys in .env.local\n");
+// Run every check and summarise.
+console.log("\nChecking the BookMatch data sources\n");
 
-await checkNyt();
 await checkGoogle();
+await checkBookRank();
+await checkOpenLibrary();
 
 console.log("");
 
 if (anyFailure) {
-  console.log(`${YELLOW}Some keys still need attention. See the notes above.${RESET}\n`);
+  console.log(`${YELLOW}Something still needs attention. See the notes above.${RESET}\n`);
   // Set the exit code rather than calling process.exit, which would tear the process
   // down while fetch still has sockets closing and trips a libuv assertion on Windows.
   // Letting the script end on its own gives those handles time to close cleanly.
   process.exitCode = 1;
 } else {
-  console.log(`${GREEN}Both keys work. Run npm run dev and the app has live data.${RESET}\n`);
+  console.log(`${GREEN}Every source works. Run npm run dev and the app has live data.${RESET}\n`);
 }

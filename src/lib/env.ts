@@ -19,8 +19,12 @@ export class MissingEnvError extends Error {
 }
 
 // Pulls one required variable out of the environment or throws.
-// We call this lazily inside route handlers, not at module load, so a missing NYT key
-// does not stop the search route from working.
+// We call this lazily inside route handlers, not at module load, so one missing key
+// does not stop unrelated routes from working.
+//
+// Note that BookRank and Open Library need no key at all, which is deliberate: this
+// project was blocked twice by API registration, so the two sources that carry the
+// rankings and the trending data were chosen partly because they cannot lock us out.
 function required(variable: string, hint: string): string {
   // Read the raw value.
   const value = process.env[variable];
@@ -39,15 +43,6 @@ function optional(variable: string): string | undefined {
   return value.trim();
 }
 
-// The New York Times Books API key.
-// Required for anything bestseller or trend related.
-export function nytApiKey(): string {
-  return required(
-    "NYT_BOOKS_API_KEY",
-    "Get one free at https://developer.nytimes.com by registering an app with the Books API enabled."
-  );
-}
-
 // The Google Books API key.
 // Basic search works without a key but is rate limited by IP, which gets painful fast
 // when several group members are developing at once, so we treat it as required.
@@ -62,11 +57,6 @@ export function googleBooksApiKey(): string {
 // Lets the client fall back to unauthenticated requests during early development.
 export function hasGoogleBooksApiKey(): boolean {
   return optional("GOOGLE_BOOKS_API_KEY") !== undefined;
-}
-
-// True when an NYT key is configured, so routes can give a clearer message than a crash.
-export function hasNytApiKey(): boolean {
-  return optional("NYT_BOOKS_API_KEY") !== undefined;
 }
 
 // The Firebase Admin service account, read from a single JSON blob.
