@@ -42,5 +42,3 @@ next-env.d.ts
 
 # keep the example file tracked so everyone knows which keys they need
 !.env.local.example
-
-
