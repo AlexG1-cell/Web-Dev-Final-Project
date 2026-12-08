@@ -39,20 +39,35 @@ const FIELDS = [
 ].join(",");
 
 // One work as Open Library returns it.
+//
+// Note this is a *work*, not an edition: one record covers every printing and
+// translation of the same book, which is why the isbn list runs so long.
 interface OpenLibraryWork {
+  // The work key, arriving as "/works/OL17930368W" with the prefix attached.
   key?: string;
+  // The book title, in whichever language the work is catalogued under.
   title?: string;
+  // Every credited author.
   author_name?: string[];
+  // Year of the earliest edition, which can be much older than the copy being read.
   first_publish_year?: number;
+  // Open Library's cover id, which we turn into an image URL.
   cover_i?: number;
+  // Every ISBN across every edition, in no useful order. Often over a hundred,
+  // and frequently with translations first, which is why the matching layer
+  // checks each candidate's title instead of trusting the first hit.
   isbn?: string[];
+  // Open Library's own average rating, out of 5.
   ratings_average?: number;
+  // How many ratings that average rests on.
   ratings_count?: number;
+  // How many editions exist, a rough proxy for how widely published the book is.
   edition_count?: number;
 }
 
 // The trending endpoint's envelope.
 interface TrendingResponse {
+  // The trending works, already in trending order.
   works?: OpenLibraryWork[];
 }
 

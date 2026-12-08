@@ -70,16 +70,20 @@ async function get(url) {
 // Tests BookRank, which supplies the category rankings and rating scores.
 // It needs no key, so a failure here means the service is down or unreachable.
 async function checkBookRank() {
+  // Padded so every service name lines up in the output.
   const service = "BookRank          ";
 
+  // Ask for one category ranking. Fantasy is the biggest, so it is a good canary.
   let result;
   try {
     result = await get("https://openbookrank.com/api/v1/rankings/fantasy.json");
   } catch (error) {
+    // We never reached the server at all, which is almost always the network.
     problem(service, `could not reach the API (${error.message})`, "Check your internet connection.");
     return;
   }
 
+  // We reached it but it answered with something other than success.
   if (result.status !== 200) {
     problem(
       service,
@@ -104,16 +108,21 @@ async function checkBookRank() {
 // Tests Open Library, which supplies the live trending list.
 // Also needs no key.
 async function checkOpenLibrary() {
+  // Padded so every service name lines up in the output.
   const service = "Open Library      ";
 
+  // Ask for the top of the weekly trending list. Three entries is enough to prove
+  // the endpoint works without pulling data we are going to throw away.
   let result;
   try {
     result = await get("https://openlibrary.org/trending/weekly.json?limit=3");
   } catch (error) {
+    // We never reached the server at all, which is almost always the network.
     problem(service, `could not reach the API (${error.message})`, "Check your internet connection.");
     return;
   }
 
+  // We reached it but it answered with something other than success.
   if (result.status !== 200) {
     problem(
       service,
@@ -123,6 +132,7 @@ async function checkOpenLibrary() {
     return;
   }
 
+  // Confirm the list actually has books in it, rather than being an empty shell.
   const works = result.json?.works;
   if (!Array.isArray(works) || works.length === 0) {
     problem(service, "the API answered but returned no trending books", null);
@@ -136,8 +146,10 @@ async function checkOpenLibrary() {
 
 // Tests the Google Books key by searching for one book.
 async function checkGoogle() {
+  // Padded so every service name lines up in the output.
   const service = "Google Books       ";
 
+  // Nothing to test when the key has not been filled in yet.
   if (!googleKey) {
     missing(
       service,
@@ -152,10 +164,12 @@ async function checkGoogle() {
     "https://www.googleapis.com/books/v1/volumes?q=dune&maxResults=1" +
     `&key=${encodeURIComponent(googleKey)}`;
 
+  // Make the call.
   let result;
   try {
     result = await get(url);
   } catch (error) {
+    // We never reached the server at all, which is almost always the network.
     problem(service, `could not reach the API (${error.message})`, "Check your internet connection.");
     return;
   }

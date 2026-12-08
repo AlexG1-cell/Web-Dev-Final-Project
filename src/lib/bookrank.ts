@@ -62,36 +62,60 @@ export type FeaturedCategory = (typeof FEATURED_CATEGORIES)[number]["category"];
 
 // One entry in a category ranking, as BookRank returns it.
 interface BookRankListItem {
+  // Position in the category. 1 is the best rated.
   rank?: number;
+  // BookRank's internal id. We use the slug instead.
   id?: string;
+  // The url-safe name we look the book up by.
   slug?: string;
+  // The book title.
   title?: string;
+  // The author, as one plain string here, unlike the single book endpoint.
   author?: string;
+  // Publication year.
   year?: number;
+  // The rating score out of 10.
   score?: number;
+  // How many ratings the score rests on.
   ratings?: number;
+  // How much to trust the score, 0 to 1.
   confidence?: number;
+  // The book's page on BookRank, for the attribution link.
   url?: string;
 }
 
 // A whole category ranking.
 interface BookRankListResponse {
+  // The machine readable category name, e.g. "fantasy".
   category?: string;
+  // The display name, e.g. "Fantasy".
   name?: string;
+  // How many books are ranked in this category in total.
   count?: number;
+  // The date of the data snapshot. Refreshed monthly.
   snapshot?: string;
+  // The ranked books themselves, already in rank order.
   items?: BookRankListItem[];
 }
 
 // One book's full record.
 interface BookRankBookResponse {
+  // BookRank's internal id, e.g. "obr:work:the-way-of-kings". We use the slug instead.
   id?: string;
+  // The url-safe name we look the book up by.
   slug?: string;
+  // The book title.
   title?: string;
+  // The book's page on BookRank, needed for the CC-BY attribution link.
   url?: string;
+  // Publication year of the original edition.
   year?: number;
+  // Page count.
   pages?: number;
+  // The author, as a nested object rather than a plain string.
   author?: { name?: string };
+  // Cross references to other catalogues. The valuable part of this whole response:
+  // googleBooks lets us fetch full metadata with no guessing at all.
   identifiers?: {
     googleBooks?: string;
     openLibrary?: string;
@@ -99,21 +123,32 @@ interface BookRankBookResponse {
     isbn13?: string;
     isbns?: string[];
   };
+  // The rating, as a Bayesian weighted average pooled across several rating sites.
   score?: {
+    // The score out of 10.
     value?: number;
+    // How many ratings it rests on.
     ratings?: number;
+    // How much to trust it, 0 to 1. Low means a small sample.
     confidence?: number;
+    // The plain mean before the Bayesian adjustment, which we do not use.
     rawAverage?: number;
   };
+  // Every category this book is ranked in. A book can appear in several.
   ranks?: { category?: string; name?: string; rank?: number }[];
+  // How widely known the book is, independent of how well rated it is.
   popularity?: {
     ratingsPercentile?: number;
     wikipediaPageviews?: number;
     editions?: number;
   };
+  // The series this book belongs to, when it is part of one.
   series?: { title?: string; position?: number; volumes?: number };
+  // Prizes and notable lists, as plain strings.
   awards?: string[];
+  // BookRank's own "readers also rated highly" list, which seeds our recommendations.
   similar?: { slug?: string; title?: string; author?: string; score?: number }[];
+  // The date of the data snapshot this record came from. Refreshed monthly.
   snapshot?: string;
 }
 

@@ -19,18 +19,31 @@ const VOLUME_CACHE_SECONDS = 86400;
 // The bits of a Google Books volume we actually read.
 // Everything is optional because Google leaves fields out constantly.
 interface GoogleVolume {
+  // Google's own id for this edition. This becomes our Book.id.
   id?: string;
+  // Everything about the book itself lives in this nested block.
   volumeInfo?: {
+    // The book title.
     title?: string;
+    // The subtitle, often where "A Novel" ends up.
     subtitle?: string;
+    // Every credited author.
     authors?: string[];
+    // The publisher blurb. Can contain HTML, so do not inject it as markup.
     description?: string;
+    // Genre labels, e.g. "Fiction", "Biography & Autobiography".
     categories?: string[];
+    // Inconsistent format: "2024", "2024-05" or "2024-05-14".
     publishedDate?: string;
+    // Page count of this edition.
     pageCount?: number;
+    // Average star rating out of 5.
     averageRating?: number;
+    // How many people rated it. Often tiny, so the average can be meaningless.
     ratingsCount?: number;
+    // The ISBNs, as a list of typed pairs rather than named fields.
     industryIdentifiers?: { type?: string; identifier?: string }[];
+    // Cover images at various sizes. Frequently absent entirely.
     imageLinks?: {
       thumbnail?: string;
       smallThumbnail?: string;
@@ -38,7 +51,9 @@ interface GoogleVolume {
       large?: string;
       extraLarge?: string;
     };
+    // Link to Google's preview reader.
     previewLink?: string;
+    // Link to Google's info page for the book.
     infoLink?: string;
   };
 }
