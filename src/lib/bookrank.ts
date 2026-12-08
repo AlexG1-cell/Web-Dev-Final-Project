@@ -256,6 +256,180 @@ export async function getRankings(
   return lists;
 }
 
+// One book in a series, as the series endpoint returns it.
+interface BookRankSeriesVolume {
+  id?: string;
+  slug?: string;
+  position?: number;
+  title?: string;
+  year?: number;
+  score?: number;
+  ratings?: number;
+  isbn13?: string;
+}
+
+// A whole series.
+interface BookRankSeriesResponse {
+  slug?: string;
+  title?: string;
+  // How confident BookRank is in the reading order. "high" means the positions
+  // are trustworthy enough to recommend "read this next".
+  orderConfidence?: string;
+  volumes?: BookRankSeriesVolume[];
+}
+
+// One book by an author, as the author endpoint returns it.
+interface BookRankAuthorBook {
+  // The id carries the slug, e.g. "obr:work:the-way-of-kings". There is no
+  // separate slug field here, unlike every other endpoint.
+  id?: string;
+  title?: string;
+  score?: number;
+  ratings?: number;
+}
+
+// An author and everything they wrote.
+interface BookRankAuthorResponse {
+  slug?: string;
+  name?: string;
+  books?: BookRankAuthorBook[];
+}
+
+// A book we can recommend, stripped down to what the engine needs.
+export interface BookRankCandidate {
+  // The slug to look the book up by.
+  slug: string;
+  // The title, for matching and display.
+  title: string;
+  // The author, when the endpoint gave us one.
+  author?: string;
+  // The rating score out of 10, used for ordering candidates.
+  score?: number;
+  // Where it sits in a series, when this came from a series lookup.
+  position?: number;
+}
+
+// Fetches a series and its books in reading order.
+export async function getSeries(
+  slug: string
+): Promise<{ title: string; orderConfidence: string; volumes: BookRankCandidate[] } | null> {
+  try {
+    const response = await fetchJson<BookRankSeriesResponse>(
+      `${BASE_URL}/series/${encodeURIComponent(slug)}.json`,
+      { label: "bookrank", revalidateSeconds: BOOK_CACHE_SECONDS }
+    );
+
+    // Keep only volumes we can actually look up again.
+    const volumes = (response.volumes ?? [])
+      .filter((volume) => volume.slug && volume.title)
+      .map((volume) => ({
+        slug: volume.slug as string,
+        title: volume.title as string,
+        score: volume.score,
+        position: volume.position,
+      }));
+
+    if (volumes.length === 0) return null;
+
+    return {
+      title: response.title ?? slug,
+      orderConfidence: response.orderConfidence ?? "unknown",
+      volumes,
+    };
+  } catch (error) {
+    console.error(`[bookrank] series "${slug}" lookup failed:`, error);
+    return null;
+  }
+}
+
+// Fetches everything an author wrote, best rated first.
+export async function getAuthorBooks(slug: string): Promise<BookRankCandidate[]> {
+  try {
+    const response = await fetchJson<BookRankAuthorResponse>(
+      `${BASE_URL}/authors/${encodeURIComponent(slug)}.json`,
+      { label: "bookrank", revalidateSeconds: BOOK_CACHE_SECONDS }
+    );
+
+    const name = response.name;
+
+    return (response.books ?? [])
+      .map((book): BookRankCandidate | null => {
+        // This endpoint has no slug field, so pull it out of the id.
+        const bookSlug = book.id?.replace(/^obr:work:/, "");
+        if (!bookSlug || !book.title) return null;
+        return { slug: bookSlug, title: book.title, author: name, score: book.score };
+      })
+      .filter((book): book is BookRankCandidate => book !== null);
+  } catch (error) {
+    console.error(`[bookrank] author "${slug}" lookup failed:`, error);
+    return [];
+  }
+}
+
+// Turns a title or a name into the kind of slug BookRank uses.
+//
+// Their slugs keep small words, so "A Court of Thorns and Roses" becomes
+// "a-court-of-thorns-and-roses" rather than dropping the "of" and "and".
+export function slugify(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      // Split accented characters apart so the accent can be stripped separately,
+      // turning "Fantasía" into "fantasia" rather than dropping the letter.
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      // Anything that is not a letter or digit becomes a separator.
+      .replace(/[^a-z0-9]+/g, "-")
+      // Tidy up the ends.
+      .replace(/^-+|-+$/g, "")
+  );
+}
+
+// Finds a book in BookRank starting from what Google Books told us.
+//
+// Two routes, in order of reliability:
+//   1. the ISBN index, which is exact but thin, roughly two editions per work
+//   2. guessing the slug from the title, which hits far more often than it sounds
+//      like it should, because their slugs are plain lowercased titles
+//
+// The slug guess is verified against the author before it is trusted, since
+// "dune" could just as easily be somebody else's book about sand.
+export async function resolveToBookRank(
+  title: string,
+  authors: string[],
+  isbn13?: string
+): Promise<BookRankDetail | null> {
+  // Exact route first.
+  if (isbn13) {
+    const byIsbn = await findBySearchIsbn(isbn13);
+    if (byIsbn) return byIsbn;
+  }
+
+  // Guess the slug from the title. Strip a subtitle first, because BookRank slugs
+  // almost never include one and Google titles almost always do.
+  const mainTitle = title.split(/[:(]/)[0].trim();
+  const guess = slugify(mainTitle);
+  if (guess === "") return null;
+
+  const bySlug = await getBookDetail(guess);
+  if (!bySlug) return null;
+
+  // Verify. With no author to check against we accept it, since the title matched
+  // exactly and that is the best we can do.
+  if (authors.length === 0) return bySlug;
+
+  // Accept when any credited author's surname appears in BookRank's author string.
+  // Comparing surnames handles "J. R. R. Tolkien" against "John Ronald Reuel Tolkien"
+  // and the many ways initials get written.
+  const theirAuthor = bySlug.author.toLowerCase();
+  const matches = authors.some((author) => {
+    const surname = author.trim().split(/\s+/).pop()?.toLowerCase();
+    return surname && surname.length > 2 && theirAuthor.includes(surname);
+  });
+
+  return matches ? bySlug : null;
+}
+
 // Fetches one book's full record by its BookRank slug.
 export async function getBookDetail(slug: string): Promise<BookRankDetail | null> {
   try {
