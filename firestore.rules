@@ -1,0 +1,88 @@
+rules_version = '2';
+
+// Firestore security rules for BookMatch.
+//
+// These matter more than they look. The NEXT_PUBLIC_FIREBASE_* values in .env.local
+// are visible to anyone who opens the browser's developer tools, which means anybody
+// can talk to this database directly from their own code. These rules, not the API
+// routes, are what actually stop them reading other people's data.
+//
+// The server uses the Admin SDK, which bypasses all of this by design. So these rules
+// only govern the browser, which is exactly where the untrusted requests come from.
+//
+// Deploy with:  firebase deploy --only firestore:rules
+// Test changes in the Rules Playground in the Firebase console before deploying.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // True when the request comes from the signed-in user whose data this is.
+    // Everything below is built on this one check.
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    // True when a rating is a whole number of stars from 1 to 5.
+    // Checked here as well as in the API, because a request coming straight from
+    // the browser never passes through our validation at all.
+    function isValidRating(value) {
+      return value is int && value >= 1 && value <= 5;
+    }
+
+    // True when a reading status is one we recognise.
+    function isValidStatus(value) {
+      return value in ['want-to-read', 'currently-reading', 'finished'];
+    }
+
+    // A user's own profile document.
+    match /users/{userId} {
+      // Only the owner can see or change their profile.
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId);
+
+      // Saved books.
+      match /library/{bookId} {
+        allow read: if isOwner(userId);
+
+        // Creating or updating a saved book. The status has to be a real one,
+        // and the document id has to match the book id inside it, otherwise the
+        // library could fill up with entries that do not line up with themselves.
+        allow create, update: if isOwner(userId)
+          && isValidStatus(request.resource.data.status)
+          && request.resource.data.bookId == bookId;
+
+        allow delete: if isOwner(userId);
+      }
+
+      // Personal ratings.
+      match /ratings/{bookId} {
+        allow read: if isOwner(userId);
+
+        allow create, update: if isOwner(userId)
+          && isValidRating(request.resource.data.rating)
+          && request.resource.data.bookId == bookId;
+
+        allow delete: if isOwner(userId);
+      }
+
+      // Which recommendations the user has been shown.
+      match /recommendationHistory/{entryId} {
+        // The dashboard reads this.
+        allow read: if isOwner(userId);
+
+        // Written by the server through the Admin SDK, which ignores these rules,
+        // so the browser has no reason to write here. Denying it keeps a client
+        // from inflating its own history.
+        allow write: if false;
+      }
+    }
+
+    // Deny everything else.
+    //
+    // This has to come last and has to be here. Without it, any collection added
+    // later is wide open until somebody remembers to write a rule for it.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

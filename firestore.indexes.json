@@ -1,0 +1,22 @@
+{
+  "comment": [
+    "Composite indexes Firestore needs for our queries.",
+    "A query that filters on one field and sorts on another needs one of these.",
+    "Without it the query fails at runtime with a link to create the index by hand,",
+    "which works but leaves the index undefined in the repository, so the next person",
+    "to set the project up hits the same failure.",
+    "Deploy with: firebase deploy --only firestore:indexes"
+  ],
+  "indexes": [
+    {
+      "comment": "Listing one shelf of the library, newest save first. Used by GET /api/library?status=...",
+      "collectionGroup": "library",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "savedAt", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

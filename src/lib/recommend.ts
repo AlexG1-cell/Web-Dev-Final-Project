@@ -116,6 +116,80 @@ export async function recommendFor(
   return { recommendations, usedBookRank: detail !== null };
 }
 
+// Builds recommendations from several books at once, for a signed-in user.
+//
+// The approach: take a few books the user has shown they like, get recommendations
+// for each, then merge. A book suggested by more than one of their books is a better
+// bet than one suggested by a single book, so those rise to the top.
+//
+// Anything already in their library is removed, because recommending a book someone
+// has already saved is the fastest way to look useless.
+export async function recommendFromLibrary(
+  seeds: Book[],
+  alreadySavedIds: Set<string>,
+  limit = DEFAULT_LIMIT
+): Promise<Recommendation[]> {
+  // Nothing to work from.
+  if (seeds.length === 0) return [];
+
+  // Get recommendations for each seed. Ask for more than we need from each, since
+  // merging and filtering will remove a lot.
+  const perSeed = Math.max(Math.ceil((limit * 2) / seeds.length), 4);
+
+  const results = await Promise.allSettled(
+    seeds.map((seed) => recommendFor(seed, perSeed))
+  );
+
+  // Merge everything into one list, keyed by book id.
+  const merged = new Map<string, { recommendation: Recommendation; seedCount: number }>();
+
+  for (let index = 0; index < results.length; index += 1) {
+    const outcome = results[index];
+    if (outcome.status !== "fulfilled") {
+      // One seed failing should not empty the whole panel.
+      console.error("[recommend] seed failed:", outcome.reason);
+      continue;
+    }
+
+    for (const recommendation of outcome.value.recommendations) {
+      const id = recommendation.book.id;
+
+      // Drop anything already on a shelf.
+      if (alreadySavedIds.has(id)) continue;
+
+      const existing = merged.get(id);
+      if (!existing) {
+        merged.set(id, { recommendation, seedCount: 1 });
+        continue;
+      }
+
+      // Seen from another seed too. Count it and keep any reason we do not have,
+      // so the card can say it was suggested by two different books.
+      existing.seedCount += 1;
+      for (const reason of recommendation.reasons) {
+        if (!existing.recommendation.reasons.some((other) => other.type === reason.type)) {
+          existing.recommendation.reasons.push(reason);
+        }
+      }
+      // Keep the better score of the two.
+      existing.recommendation.score = Math.max(
+        existing.recommendation.score,
+        recommendation.score
+      );
+    }
+  }
+
+  // Score and sort. Being suggested by several of the user's books is a strong
+  // signal, so it gets a real boost rather than just breaking ties.
+  return [...merged.values()]
+    .map(({ recommendation, seedCount }) => ({
+      ...recommendation,
+      score: Math.min(recommendation.score + (seedCount - 1) * 0.15, 1),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+
 // Adds BookRank's own "readers also rated highly" list.
 async function addSimilar(
   candidates: Map<string, Candidate>,

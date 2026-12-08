@@ -40,8 +40,9 @@ BookRank is licensed CC BY 4.0, so an attribution line is shown wherever its sco
 npm install
 ```
 
-Copy `.env.local.example` to `.env.local` and add a Google Books API key. The example file
-explains how to get one. Then check the data sources are reachable:
+Copy `.env.local.example` to `.env.local` and fill it in. The example file explains how to
+get each value: a Google Books API key, and a Firebase service account plus the client
+config for sign-in and the personal library. Then check the data sources are reachable:
 
 ```powershell
 npm run check-keys
@@ -70,9 +71,10 @@ Open http://localhost:3000.
 
 ```
 src/
-  app/api/        route handlers (search, trending, book details)
-  lib/            API clients, matching between sources, scoring
+  app/api/        route handlers (search, trending, books, library, ratings, dashboard)
+  lib/            API clients, matching between sources, scoring, auth, Firestore access
   types/          shared types used by the whole app
+firestore.rules   Firestore security rules, deployed to Firebase
 docs/backend.md   backend reference and the frontend contract
 ```
 
