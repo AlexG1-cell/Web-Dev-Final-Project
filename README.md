@@ -1,36 +1,82 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# BookMatch
 
-## Getting Started
+A web application for discovering books through category rankings, rating scores and
+what people are reading right now.
 
-First, run the development server:
+Search for a book and see its author, description, genres, ratings and how it is ranked.
+The home page shows what is trending this week alongside the best rated books in each
+category. Signed-in users can save books to a personal library, track reading status and
+rate what they have read.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Group members
+
+- Elijah Baloyo
+- Kevin Matthew Saji
+- Alex Naod Ghebremicael
+
+## Stack
+
+Next.js (App Router), React, TypeScript, Tailwind CSS, Firebase Authentication and Cloud
+Firestore, Recharts. Deployed on Vercel.
+
+## Data sources
+
+| Source | Provides | Key needed |
+| --- | --- | --- |
+| Google Books | covers, descriptions, genres, ISBNs, preview links | yes |
+| BookRank | category rankings, rating scores, awards, series | no |
+| Open Library | live trending lists | no |
+
+The project originally planned to use the New York Times Books API for bestseller data.
+No member of the group was able to create a developer account, so it was replaced. The
+consequence is that nothing in the app measures sales: BookRank ranks by rating and Open
+Library by reader activity, so no list here is a bestseller list.
+
+BookRank is licensed CC BY 4.0, so an attribution line is shown wherever its scores appear.
+
+## Running it
+
+```powershell
+npm install
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Copy `.env.local.example` to `.env.local` and add a Google Books API key. The example file
+explains how to get one. Then check the data sources are reachable:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```powershell
+npm run check-keys
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Start the development server:
 
-## Learn More
+```powershell
+npm run dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+Open http://localhost:3000.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Scripts
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Development server |
+| `npm run build` | Production build |
+| `npm run start` | Serve the production build |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript, no emit |
+| `npm run check-keys` | Verify every data source responds |
 
-## Deploy on Vercel
+## Project structure
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```
+src/
+  app/api/        route handlers (search, trending, book details)
+  lib/            API clients, matching between sources, scoring
+  types/          shared types used by the whole app
+docs/backend.md   backend reference and the frontend contract
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Documentation
+
+[docs/backend.md](docs/backend.md) covers the API routes, the response format, the scoring
+weights, and the things the frontend needs to know before building against it.
