@@ -109,6 +109,32 @@ Presenting them identically would be misleading.
 Neither list is re-sorted by our own score — BookRank and Open Library already ordered them,
 and re-ordering a list whose badges say "3rd in Fantasy" would make the numbers jump around.
 
+### `GET /api/recommendations`
+
+| Parameter | Values | Default |
+| --- | --- | --- |
+| `bookId` | a Google Books volume id, required | — |
+| `limit` | 1 to 20 | 10 |
+
+Returns `{ recommendations: Recommendation[], attribution }`, strongest match first.
+Each recommendation carries `book`, `score` (0 to 1) and `reasons`.
+
+Candidates come from five angles, merged: BookRank's own "readers also rated highly"
+list, other books in the same series, other books by the author, highly ranked books in
+the same category, and a Google Books genre search. A book found by several angles at
+once scores higher than one found by a single angle, so the strongest reason sets the
+floor and each extra reason adds a little.
+
+The reason weights sit in `REASON_WEIGHTS` at the top of `src/lib/recommend.ts`. Series
+is weighted highest, because "next in the series you are reading" is the most useful
+recommendation there is.
+
+Only the books that survive ranking are enriched with Google Books metadata, so asking
+for 10 does not cost 50 upstream requests.
+
+**`reasons` is an array and often has more than one entry.** The card should show the
+strongest one or two, not all of them.
+
 ### `GET /api/books/[id]`
 
 The `id` is a Google Books volume id. Returns `{ book, attribution }`, the book carrying
@@ -141,8 +167,8 @@ not link to a detail page for an id with either prefix.**
 
 ## Not built yet
 
-- Recommendations engine and `/api/recommendations` — BookRank's `similar` list and the
-  `series` data are the obvious starting points, and both are already parsed.
+- `/api/recommendations/personal`, built from a signed-in user's library and ratings.
+  Needs Firebase first.
 - Firebase Admin, auth verification, Firestore access
 - `/api/library`, `/api/ratings`, `/api/dashboard`
 - Firestore security rules

@@ -273,6 +273,12 @@ async function addGoogleSubjectMatches(
   const genre = seed.categories[0];
   if (!genre) return;
 
+  // Google writes genres as a full path, e.g.
+  // "FICTION / Science Fiction / Action & Adventure". Printing that on a card looks
+  // terrible, so keep the most specific segment for display while still searching
+  // on the full label, which gives better results.
+  const genreLabel = tidyGenre(genre);
+
   const { books } = await searchBooks({
     query: genre,
     field: "subject",
@@ -289,19 +295,49 @@ async function addGoogleSubjectMatches(
     add(candidates, {
       googleId: book.id,
       title: book.title,
-      reasons: [{ type: "shared-genre", value: genre, label: `Also in ${genre}` }],
+      reasons: [{ type: "shared-genre", value: genreLabel, label: `Also in ${genreLabel}` }],
     });
   }
 }
 
+// Turns Google's full genre path into something worth showing a reader.
+//
+// "FICTION / Science Fiction / Action & Adventure" becomes "Action & Adventure",
+// which is both shorter and more specific than the part before it.
+function tidyGenre(genre: string): string {
+  const segments = genre.split("/").map((part) => part.trim()).filter(Boolean);
+  const last = segments[segments.length - 1] ?? genre;
+
+  // Google shouts the top level label, so "FICTION" would come through in capitals
+  // when there is only one segment. Convert that to ordinary case.
+  if (last === last.toUpperCase() && last.length > 1) {
+    return last.charAt(0) + last.slice(1).toLowerCase();
+  }
+  return last;
+}
+
 // Adds a candidate, merging its reasons when we have seen the book before.
 function add(candidates: Map<string, Candidate>, candidate: Candidate): void {
-  // Key on the slug or Google id when we have one, falling back to the normalised
-  // title. The title fallback is what catches the same book arriving from two
-  // different sources under two different identifiers.
+  // Key on the slug or Google id when we have one, falling back to the title.
   const key = candidate.slug ?? candidate.googleId ?? normalize(candidate.title);
 
-  const existing = candidates.get(key);
+  // Look for the same book already in the list.
+  //
+  // Checking the key alone is not enough. Google Books issues a separate volume id
+  // to every edition, so one book comes back under several ids and the user ends up
+  // seeing the same title twice in one panel. So we also compare normalised titles,
+  // which is what actually catches it.
+  let existing = candidates.get(key);
+  if (!existing) {
+    const title = normalize(candidate.title);
+    for (const other of candidates.values()) {
+      if (normalize(other.title) === title) {
+        existing = other;
+        break;
+      }
+    }
+  }
+
   if (!existing) {
     candidates.set(key, candidate);
     return;
