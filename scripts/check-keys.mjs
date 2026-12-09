@@ -1,31 +1,15 @@
-// Checks whether everything the project depends on actually works.
+// Checks whether the project's data sources actually work.
 //
 // Run it with:  npm run check-keys
 //
-// Google Books is the only data source needing a key. BookRank and Open Library need
-// none, but we check them anyway, because "the home page is empty" is otherwise a
-// mystery. Firebase is checked last, because it is the fiddliest to set up.
+// Google Books is the only source needing a key. BookRank and Open Library need none,
+// but we check them anyway, because "the home page is empty" is otherwise a mystery.
 //
-// Nothing in this script prints a key or any part of a private key. It only ever
-// reports a length and the last four characters, which is enough to tell two keys
-// apart without exposing either.
+// Nothing in this script prints a key. It only ever reports the length and the last
+// four characters, which is enough to tell two keys apart without exposing either.
 
 // Pull the key out of the environment. The npm script loads .env.local for us.
 const googleKey = process.env.GOOGLE_BOOKS_API_KEY?.trim();
-
-// The server side Firebase credential, as one line of JSON.
-const firebaseServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-
-// The browser side Firebase settings. These are not secret, they just identify the
-// project, but the app cannot sign anyone in if any of them is missing.
-const firebaseClientVars = [
-  "NEXT_PUBLIC_FIREBASE_API_KEY",
-  "NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN",
-  "NEXT_PUBLIC_FIREBASE_PROJECT_ID",
-  "NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET",
-  "NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID",
-  "NEXT_PUBLIC_FIREBASE_APP_ID",
-];
 
 // Terminal colour codes, so the pass and fail lines are easy to pick out.
 const GREEN = "\x1b[32m";
@@ -163,7 +147,7 @@ async function checkOpenLibrary() {
 // Tests the Google Books key by searching for one book.
 async function checkGoogle() {
   // Padded so every service name lines up in the output.
-  const service = "Google Books      ";
+  const service = "Google Books       ";
 
   // Nothing to test when the key has not been filled in yet.
   if (!googleKey) {
@@ -258,196 +242,12 @@ async function checkGoogle() {
   pass(service, `search works, first result "${title}"`);
 }
 
-
-// Tests the Firebase service account by using it for real.
-//
-// Checking that the variable is set proves very little: the usual failures are a
-// credential that parses but belongs to a different project, or a project whose
-// Firestore database was never created. Both only show up when you make a call, so
-// this makes two.
-async function checkFirebaseServer() {
-  // Padded so every service name lines up in the output.
-  const service = "Firebase server   ";
-
-  // Nothing to test when the credential has not been filled in yet.
-  if (!firebaseServiceAccount) {
-    missing(
-      service,
-      "Set FIREBASE_SERVICE_ACCOUNT_JSON in .env.local. Firebase console > Project settings > " +
-        "Service accounts > Generate new private key, then paste the whole downloaded file on one line."
-    );
-    return null;
-  }
-
-  // Turn the text back into an object. A stray quote or a half pasted file lands here.
-  let parsed;
-  try {
-    parsed = JSON.parse(firebaseServiceAccount);
-  } catch (error) {
-    problem(
-      service,
-      `the value is not valid JSON (${error.message})`,
-      "Paste the whole downloaded file, including the outer braces, as a single line. " +
-        "Wrap it in single quotes so the double quotes inside survive."
-    );
-    return null;
-  }
-
-  // Check the three fields the Admin SDK actually needs before trying to use them,
-  // so a missing one reads as "this field is missing" rather than an SDK stack trace.
-  for (const field of ["project_id", "client_email", "private_key"]) {
-    if (typeof parsed[field] !== "string" || parsed[field].trim() === "") {
-      problem(
-        service,
-        `the JSON is missing ${field}`,
-        "This does not look like a service account file. Make sure you used Service accounts > " +
-          "Generate new private key, not the web app config from the General tab."
-      );
-      return null;
-    }
-  }
-
-  // A real private key is a PEM block. Catching this here is worth it because the
-  // most common mistake is pasting the file with its line breaks turned into \n
-  // and then losing them again somewhere along the way.
-  if (!parsed.private_key.includes("BEGIN PRIVATE KEY")) {
-    problem(
-      service,
-      "private_key does not look like a key",
-      "It should start with -----BEGIN PRIVATE KEY-----. Copy it straight from the downloaded file."
-    );
-    return null;
-  }
-
-  // Load the Admin SDK only now, so a missing credential does not pay for the import.
-  let cert, initializeApp, getAuth, getFirestore;
-  try {
-    ({ cert, initializeApp } = await import("firebase-admin/app"));
-    ({ getAuth } = await import("firebase-admin/auth"));
-    ({ getFirestore } = await import("firebase-admin/firestore"));
-  } catch (error) {
-    problem(service, `could not load firebase-admin (${error.message})`, "Run npm install.");
-    return null;
-  }
-
-  // Start a throwaway app under its own name, so this never collides with anything.
-  let app;
-  try {
-    app = initializeApp(
-      {
-        credential: cert({
-          projectId: parsed.project_id,
-          clientEmail: parsed.client_email,
-          // Newlines sometimes survive as the two characters backslash and n.
-          // The app does the same conversion, so do it here too.
-          privateKey: parsed.private_key.replace(/\\n/g, "\n"),
-        }),
-      },
-      "check-keys"
-    );
-  } catch (error) {
-    problem(service, `the credential was rejected (${error.message})`, "Generate a new private key and paste it again.");
-    return null;
-  }
-
-  // Call Auth. Asking for one user proves Google accepted the credential, and it
-  // works on a brand new project with no users at all.
-  try {
-    await getAuth(app).listUsers(1);
-  } catch (error) {
-    const reason = error.message ?? String(error);
-    // The Identity Toolkit API is off, which happens when no sign-in method was ever enabled.
-    if (/identitytoolkit|has not been used|disabled|not enabled/i.test(reason)) {
-      problem(
-        service,
-        "the credential works but Authentication is not set up on that project",
-        "Firebase console > Build > Authentication > Get started, then enable a sign-in provider."
-      );
-      return parsed;
-    }
-    problem(service, `Auth rejected the credential: ${reason.slice(0, 180)}`, null);
-    return parsed;
-  }
-
-  // Call Firestore. A project can exist with no database, and then every save fails
-  // at runtime with an error that does not mention the real cause.
-  try {
-    await getFirestore(app).collection("check-keys").limit(1).get();
-  } catch (error) {
-    const reason = error.message ?? String(error);
-    // This is what Firestore says when the database was never created.
-    if (/NOT_FOUND|does not exist|5 NOT_FOUND/i.test(reason)) {
-      problem(
-        service,
-        "Auth works but there is no Firestore database on that project",
-        "Firebase console > Build > Firestore Database > Create database. Pick production mode; " +
-          "our own rules replace the defaults."
-      );
-      return parsed;
-    }
-    problem(service, `Firestore rejected the call: ${reason.slice(0, 180)}`, null);
-    return parsed;
-  }
-
-  pass(service, `Auth and Firestore both answered, project ${parsed.project_id}`);
-  return parsed;
-}
-
-// Checks the browser side settings are present and point at the same project.
-//
-// These cannot be tested by calling anything useful, but the mistake worth catching
-// is a service account from one project next to a web app config from another. That
-// combination looks fine and then the server rejects every token the browser sends.
-function checkFirebaseClient(serviceAccount) {
-  // Padded so every service name lines up in the output.
-  const service = "Firebase browser  ";
-
-  // Find which of the six are still empty.
-  const notSet = firebaseClientVars.filter((name) => !process.env[name]?.trim());
-
-  if (notSet.length === firebaseClientVars.length) {
-    missing(
-      service,
-      "None of the NEXT_PUBLIC_FIREBASE values are set. Firebase console > Project settings > " +
-        "General > Your apps > add a Web app, then copy the config values it shows."
-    );
-    return;
-  }
-
-  if (notSet.length > 0) {
-    problem(
-      service,
-      `${notSet.length} of ${firebaseClientVars.length} values are missing`,
-      `Still empty: ${notSet.join(", ")}`
-    );
-    return;
-  }
-
-  // Compare the two project ids, if we got far enough to know the server one.
-  const clientProject = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID.trim();
-  if (serviceAccount && serviceAccount.project_id !== clientProject) {
-    problem(
-      service,
-      `the browser config is for project ${clientProject} but the service account is for ${serviceAccount.project_id}`,
-      "These must be the same project, or the server will reject every sign-in. Take both from the same place."
-    );
-    return;
-  }
-
-  pass(service, `all six values set, project ${clientProject}`);
-}
-
 // Run every check and summarise.
-console.log("\nChecking everything BookMatch depends on\n");
+console.log("\nChecking the BookMatch data sources\n");
 
 await checkGoogle();
 await checkBookRank();
 await checkOpenLibrary();
-
-// Firebase last, and the browser check after the server one so it can compare the
-// two project ids. Keep the service account it parsed, or null if it could not.
-const serviceAccount = await checkFirebaseServer();
-checkFirebaseClient(serviceAccount);
 
 console.log("");
 
@@ -458,5 +258,5 @@ if (anyFailure) {
   // Letting the script end on its own gives those handles time to close cleanly.
   process.exitCode = 1;
 } else {
-  console.log(`${GREEN}Everything works. Run npm run dev and the app has live data and working sign-in.${RESET}\n`);
+  console.log(`${GREEN}Every source works. Run npm run dev and the app has live data.${RESET}\n`);
 }
