@@ -13,6 +13,8 @@ rate what they have read.
 - Elijah Baloyo
 - Kevin Matthew Saji
 - Alex Naod Ghebremicael
+- Ahmed Yassine Messaoudi
+- Phuc Le
 
 ## Stack
 
