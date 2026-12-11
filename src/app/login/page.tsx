@@ -1,19 +1,28 @@
 "use client";
 
-import { useState} from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { authErrorMessage } from "@/lib/auth-errors";
+import { safeNext } from "@/lib/safe-redirect";
 import Link from "next/link";
 
-export default function LoginPage() {
-    const { login } = useAuth();
+function LoginForm() {
+    const { login, user, loading } = useAuth();
     const router = useRouter();
+    const searchParams = useSearchParams();
+    const next = safeNext(searchParams.get("next"));
 
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
+
+    useEffect(() => {
+        if (!loading && user) {
+            router.replace(next);
+        }
+    }, [loading, user, router, next]);
 
     async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -21,7 +30,6 @@ export default function LoginPage() {
         setSubmitting(true);
         try { 
             await login(email, password);
-            router.push("/");
         }
         catch (err) {
             setErrorMessage(authErrorMessage(err));
@@ -37,7 +45,15 @@ export default function LoginPage() {
             <input type="password" value={password} placeholder="Password" onChange={(e) => setPassword(e.target.value)} required/>
             {errorMessage && <p>{errorMessage}</p>}
             <button type="submit" disabled={submitting}>{submitting ? "Logging in..." : "Log in"}</button>
-            <p>{"Don't have an account? "}<Link href="/register">Register</Link></p>
+            <p>{"Don't have an account? "}<Link href={`/register?next=${encodeURIComponent(next)}`}>Register</Link></p>
         </form>
+    );
+}
+
+export default function LoginPage() {
+    return (
+        <Suspense fallback={<p>Loading...</p>}>
+            <LoginForm/>
+        </Suspense>
     );
 }
