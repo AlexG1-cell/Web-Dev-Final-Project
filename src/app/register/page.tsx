@@ -1,20 +1,29 @@
 "use client";
 
-import { useState} from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { authErrorMessage } from "@/lib/auth-errors";
+import { safeNext } from "@/lib/safe-redirect";
 import Link from "next/link";
 
-export default function RegisterPage() {
-    const { register } = useAuth();
+function RegisterForm() {
+    const { register, user, loading } = useAuth();
     const router = useRouter();
+    const searchParams = useSearchParams();
+    const next = safeNext(searchParams.get("next"));
 
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [confirmPassword, setConfirmPassword] = useState("");
+
+    useEffect(() => {
+        if (!loading && user) {
+            router.replace(next);
+        }
+    }, [loading, user, router, next]);
 
     async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -26,7 +35,6 @@ export default function RegisterPage() {
         setSubmitting(true);
         try { 
             await register(email, password);
-            router.push("/");
         }
         catch (err) {
             setErrorMessage(authErrorMessage(err));
@@ -43,7 +51,15 @@ export default function RegisterPage() {
             <input type="password" value={confirmPassword} placeholder="Confirm password" onChange={(e) => setConfirmPassword(e.target.value)} required/>
             {errorMessage && <p>{errorMessage}</p>}
             <button type="submit" disabled={submitting}>{submitting ? "Creating account..." : "Create account"}</button>
-            <p>{"Already have an account? "}<Link href="/login">Login</Link></p>
+            <p>{"Already have an account? "}<Link href={`/login?next=${encodeURIComponent(next)}`}>Login</Link></p>
         </form>
+    );
+}
+
+export default function RegisterPage() {
+    return (
+        <Suspense fallback={<p>Loading...</p>}>
+            <RegisterForm/>
+        </Suspense>
     );
 }
