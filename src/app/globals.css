@@ -12,6 +12,33 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* The palette the shared components in src/app/_components are built on.
+   Taken from the Tailwind Spec board in Figma. Only the colours are custom;
+   spacing, radius, shadows and the type scale are all Tailwind's defaults.
+
+   These only add new colour utilities such as bg-surface and text-ink-muted.
+   Nothing here changes a page that does not use those classes. */
+@theme {
+  --color-bg: #FAF7F2;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #F3EEE6;
+  --color-border: #D9D0C2;
+  --color-border-strong: #958B7E;
+  --color-ink: #1C1917;
+  --color-ink-muted: #6B645B;
+  --color-primary: #1F4D3A;
+  --color-primary-hover: #173B2C;
+  --color-primary-soft: #E3EEE8;
+  /* Orange means Open Library trending, and nothing else. */
+  --color-accent: #9C5410;
+  --color-accent-soft: #FCEBD9;
+  --color-star: #B87D00;
+  --color-success: #2F855A;
+  --color-danger: #C53030;
+  --color-info: #2B6CB0;
+  --color-info-soft: #E3EDF8;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     --background: #0a0a0a;
