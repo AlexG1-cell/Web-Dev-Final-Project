@@ -10,6 +10,7 @@ import { ReadingStatusSelector } from '@/components/ReadingStatusSelector';
 import { RequireAuth } from '@/components/RequireAuth';
 import { SaveButton } from '@/components/SaveButton';
 import { useLibrary } from '@/context/LibraryContext';
+import { useAuth } from '@/context/AuthContext';
 import { apiFetch } from '@/lib/api-client';
 
 // Reads a public route and unwraps the { ok, data } envelope every route replies with.
@@ -51,8 +52,15 @@ function ReadData<T>({ url, authed = false, children }: { url: string; authed?: 
   if (result.error) return <p role="alert">{result.error}</p>;
   return result.data === undefined ? null : children(result.data);
 }
+// Shows "Log in" to visitors, and the signed-in email with a "Log out" button otherwise.
+function AuthNavLink() {
+  const { user, loading, logout } = useAuth();
+  if (loading) return null;
+  if (!user) return <Link href="/login" className="ml-auto font-medium underline">Log in</Link>;
+  return <span className="ml-auto flex gap-3"><span className="opacity-70">{user.email}</span><button type="button" onClick={logout} className="underline">Log out</button></span>;
+}
 export function Page({ title, children }: { title: string; children: ReactNode }) {
-  return <main className="mx-auto max-w-6xl space-y-6 p-6"><nav aria-label="Main navigation" className="flex flex-wrap gap-4 border-b pb-4">{[['/','BookMatch'],['/search','Search'],['/trending','Trending'],['/recommendations','Recommendations'],['/library','Library'],['/dashboard','Dashboard']].map(([href,label]) => <Link key={href} href={href}>{label}</Link>)}</nav><h1 className="text-3xl font-bold">{title}</h1>{children}</main>;
+  return <main className="mx-auto max-w-6xl space-y-6 p-6"><nav aria-label="Main navigation" className="flex flex-wrap gap-4 border-b pb-4">{[['/','BookMatch'],['/search','Search'],['/trending','Trending'],['/recommendations','Recommendations'],['/library','Library'],['/dashboard','Dashboard']].map(([href,label]) => <Link key={href} href={href}>{label}</Link>)}<AuthNavLink/></nav><h1 className="text-3xl font-bold">{title}</h1>{children}</main>;
 }
 function BookList({ books }: { books: Book[] }) {
   if (!books.length) return <p>No books found.</p>;

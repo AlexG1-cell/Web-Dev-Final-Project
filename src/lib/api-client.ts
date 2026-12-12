@@ -36,7 +36,18 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
         response = await send(true);
     }
 
-    const body = (await response.json()) as ApiResponse<T>;
+    // A crashed server can answer with an empty or non-JSON body, which would make
+    // response.json() throw a confusing error. Turn that into a clear one instead.
+    let body: ApiResponse<T>;
+    try {
+        body = (await response.json()) as ApiResponse<T>;
+    } catch {
+        throw new ApiClientError(
+            "internal-error",
+            "The server had a problem. Please try again later.",
+            response.status
+        );
+    }
 
     if (!body.ok) {
         throw new ApiClientError(body.error.code, body.error.message, response.status);

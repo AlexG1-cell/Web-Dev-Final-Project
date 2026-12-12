@@ -40,13 +40,17 @@ function LoginForm() {
     }
 
     return(
-        <form onSubmit={handleSubmit}>
-            <input type="email" value={email} placeholder="Email" onChange={(e) => setEmail(e.target.value)} required/>
-            <input type="password" value={password} placeholder="Password" onChange={(e) => setPassword(e.target.value)} required/>
-            {errorMessage && <p>{errorMessage}</p>}
-            <button type="submit" disabled={submitting}>{submitting ? "Logging in..." : "Log in"}</button>
-            <p>{"Don't have an account? "}<Link href={`/register?next=${encodeURIComponent(next)}`}>Register</Link></p>
-        </form>
+        <main className="flex min-h-screen items-center justify-center bg-bg p-6 text-ink">
+            <form onSubmit={handleSubmit} className="w-full max-w-sm space-y-4 rounded-xl border border-border bg-surface p-8 shadow-md">
+                <h1 className="text-2xl font-bold">Log in to BookMatch</h1>
+                <input type="email" aria-label="Email" value={email} placeholder="Email" onChange={(e) => setEmail(e.target.value)} required className="w-full rounded-lg border border-border-strong bg-surface px-4 py-2 placeholder:text-ink-muted"/>
+                <input type="password" aria-label="Password" value={password} placeholder="Password" onChange={(e) => setPassword(e.target.value)} required className="w-full rounded-lg border border-border-strong bg-surface px-4 py-2 placeholder:text-ink-muted"/>
+                {errorMessage && <p role="alert" className="text-sm text-danger">{errorMessage}</p>}
+                <button type="submit" disabled={submitting} className="w-full rounded-lg bg-primary px-4 py-2 font-medium text-white hover:bg-primary-hover disabled:opacity-60">{submitting ? "Logging in..." : "Log in"}</button>
+                <p className="text-sm text-ink-muted">{"Don't have an account? "}<Link href={`/register?next=${encodeURIComponent(next)}`} className="font-medium text-primary underline">Register</Link></p>
+                <p className="text-sm"><Link href="/" className="text-ink-muted underline">Back to BookMatch</Link></p>
+            </form>
+        </main>
     );
 }
 
