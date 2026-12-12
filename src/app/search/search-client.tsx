@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { searchBooks } from "@/lib/client-api";
 import type { Book } from "@/types/book";
@@ -158,7 +159,16 @@ export default function SearchClient() {
       <ul className="space-y-4">
         {books.map((book) => (
           <li className="rounded border p-4" key={book.id}>
-            <h2 className="font-semibold">{book.title}</h2>
+            <h2 className="font-semibold">
+              {/* Books known only to BookRank or Open Library have no detail page. */}
+              {/^(bookrank|openlibrary):/.test(book.id) ? (
+                book.title
+              ) : (
+                <Link href={`/books/${encodeURIComponent(book.id)}`} className="hover:underline">
+                  {book.title}
+                </Link>
+              )}
+            </h2>
             <p>{book.authors.join(", ")}</p>
           </li>
         ))}
