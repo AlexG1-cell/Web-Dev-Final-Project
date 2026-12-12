@@ -1,25 +1,52 @@
 'use client';
 import { useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import type { Book, ApiResponse, LibraryEntry, Recommendation } from '@/types/book';
+import type { Book, ApiResponse, Recommendation } from '@/types/book';
 import type { DashboardData } from '@/lib/user-data';
 import { readingSeries, ratingSeries } from '@/lib/chart-data';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
+import { RatingStars } from '@/components/RatingStars';
+import { ReadingStatusSelector } from '@/components/ReadingStatusSelector';
+import { RequireAuth } from '@/components/RequireAuth';
+import { SaveButton } from '@/components/SaveButton';
+import { useLibrary } from '@/context/LibraryContext';
+import { apiFetch } from '@/lib/api-client';
 
-function ReadData<T>({ url, token, children }: { url: string; token?: string; children: (data: T) => ReactNode }) {
+// Reads a public route and unwraps the { ok, data } envelope every route replies with.
+async function readPublic<T>(url: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(url, { signal });
+  const body: ApiResponse<T> = await response.json();
+  if (!body.ok) throw new Error(body.error.message);
+  if (!response.ok) throw new Error('Request failed');
+  return body.data;
+}
+
+// Reads JSON from one of our API routes and hands the data to its children.
+//
+// Pass authed for a route that needs the signed-in user. That path goes through
+// apiFetch, which fetches the user's Firebase token itself, so no page has to carry
+// a token around in its props.
+function ReadData<T>({ url, authed = false, children }: { url: string; authed?: boolean; children: (data: T) => ReactNode }) {
   const [result, setResult] = useState<{ key: string; data?: T; error?: string }>();
-  const key = url + ':' + (token ?? '');
+  // Marks which request a result belongs to, so a late answer to an old request is ignored.
+  const key = url + ':' + (authed ? 'authed' : 'public');
   useEffect(() => {
+    // Lets us abandon the request if the page moves on before it finishes.
     const controller = new AbortController();
-    fetch(url, { signal: controller.signal, headers: token ? { Authorization: `Bearer ${token}` } : {} })
-      .then(async response => {
-        const body: ApiResponse<T> = await response.json();
-        if (!body.ok) throw new Error(body.error.message);
-        if (!response.ok) throw new Error('Request failed');
-        if (!controller.signal.aborted) setResult({ key, data: body.data });
-      }).catch(error => { if (!controller.signal.aborted) setResult({ key, error: String(error.message ?? error) }); });
-    return () => controller.abort();
-  }, [url, token, key]);
+    let cancelled = false;
+    async function load() {
+      try {
+        // apiFetch adds the Authorization header; a public route needs a plain fetch.
+        const data = authed ? await apiFetch<T>(url) : await readPublic<T>(url, controller.signal);
+        if (!cancelled) setResult({ key, data });
+      } catch (error) {
+        // An abort lands here too, which is why nothing is stored once cancelled.
+        if (!cancelled) setResult({ key, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    load();
+    return () => { cancelled = true; controller.abort(); };
+  }, [url, authed, key]);
   if (result?.key !== key) return <p role="status">Loading…</p>;
   if (result.error) return <p role="alert">{result.error}</p>;
   return result.data === undefined ? null : children(result.data);
@@ -39,15 +66,119 @@ export function SearchPage({ query }: { query: string }) {
   return <Page title="Search books"><form action="/search" className="flex gap-2"><input name="q" aria-label="Search books" defaultValue={query} required className="rounded border p-2"/><button className="rounded border px-4">Search</button></form>{query && <ReadData<Book[]> url={`/api/search?q=${encodeURIComponent(query)}`}>{books => <BookList books={books}/>}</ReadData>}</Page>;
 }
 export function DetailPage({ id }: { id: string }) {
-  return <Page title="Book details"><ReadData<{book: Book}> url={`/api/books/${encodeURIComponent(id)}`}>{({book}) => <><BookList books={[book]}/><p>{book.description}</p><Link href={`/recommendations?bookId=${encodeURIComponent(id)}`}>Find similar books</Link></>}</ReadData></Page>;
+  return (
+    <Page title="Book details">
+      <ReadData<{book: Book}> url={`/api/books/${encodeURIComponent(id)}`}>
+        {({book}) => (
+          <>
+            <BookList books={[book]}/>
+            {/* Saving, shelving and rating this book. Each control sends a signed-out
+                visitor to the login page instead of failing, and the shelf selector
+                hides itself until the book is actually saved. The id comes from the
+                book the API returned, not the one in the URL, so an alias still works. */}
+            <div className="flex flex-wrap items-center gap-4">
+              <SaveButton book={book}/>
+              <ReadingStatusSelector bookId={book.id}/>
+              <RatingStars bookId={book.id}/>
+            </div>
+            <p>{book.description}</p>
+            <Link href={`/recommendations?bookId=${encodeURIComponent(id)}`}>Find similar books</Link>
+          </>
+        )}
+      </ReadData>
+    </Page>
+  );
 }
 export function RecommendationsPage({ bookId }: { bookId: string }) {
   return <Page title="Recommendations">{bookId ? <ReadData<{recommendations: Recommendation[]}> url={`/api/recommendations?bookId=${encodeURIComponent(bookId)}`}>{data => data.recommendations.length ? data.recommendations.map(item => <section key={item.book.id}><BookList books={[item.book]}/><p>{item.reasons.slice(0,2).map(reason => reason.label).join(' · ')}</p></section>) : <p>No recommendations found.</p>}</ReadData> : <p>Choose a book from <Link href="/search">Search</Link> to discover similar books.</p>}</Page>;
 }
 
-export function LibraryPage({ token }: { token?: string }) {
-  return <Page title="My library">{token ? <ReadData<LibraryEntry[]> url="/api/library" token={token}>{entries => entries.length ? entries.map(entry => <section key={entry.bookId}><BookList books={[entry.book]}/><p>{entry.status}</p></section>) : <p>Your library is empty.</p>}</ReadData> : <p>Sign-in integration is pending.</p>}</Page>;
+// The signed-in user's saved books.
+//
+// RequireAuth sits inside Page, so the nav and heading still show while the sign-in
+// state is being worked out, and a signed-out visitor is sent to the login page.
+export function LibraryPage() {
+  return (
+    <Page title="My library">
+      <RequireAuth>
+        <LibraryList/>
+      </RequireAuth>
+    </Page>
+  );
 }
-export function DashboardPage({ token }: { token?: string }) {
-  return <Page title="Reading dashboard">{token ? <ReadData<DashboardData> url="/api/dashboard" token={token}>{data => <><p>Saved: {data.totalSaved} · Rated: {data.totalRated} · Average: {data.averageRating ?? 'Not rated yet'}</p><h2>Reading status</h2><div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={readingSeries(data)}><XAxis dataKey="name"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey="count" fill="#2563eb"/></BarChart></ResponsiveContainer></div><h2>Rating distribution</h2><div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={ratingSeries(data)}><XAxis dataKey="rating"/><YAxis allowDecimals={false}/><Tooltip/><Bar dataKey="count" fill="#2563eb"/></BarChart></ResponsiveContainer></div><h2>Recently saved</h2><BookList books={data.recentlySaved.map(entry => entry.book)}/></>}</ReadData> : <p>Sign-in integration is pending.</p>}</Page>;
+
+// The list of saved books.
+//
+// These come from LibraryContext rather than a fetch of this page's own, so a save,
+// shelf change or rating made anywhere in the app shows up here straight away.
+function LibraryList() {
+  const { entries, libraryLoading, error } = useLibrary();
+
+  // Newest save first, so a book just added is at the top.
+  const saved = Object.values(entries).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+
+  if (libraryLoading) return <p role="status">Loading…</p>;
+  if (error) return <p role="alert">{error}</p>;
+  if (!saved.length) return <p>Your library is empty.</p>;
+
+  return (
+    <>
+      {saved.map(entry => (
+        <section key={entry.bookId}>
+          <BookList books={[entry.book]}/>
+          {/* Move the book between shelves, rate it, or take it off the shelf. */}
+          <div className="flex flex-wrap items-center gap-4">
+            <ReadingStatusSelector bookId={entry.bookId}/>
+            <RatingStars bookId={entry.bookId}/>
+            <SaveButton book={entry.book}/>
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+// The signed-in user's reading dashboard.
+//
+// The numbers come from /api/dashboard, which counts what the user has actually
+// saved and rated. RequireAuth sits inside Page so the nav and heading stay put.
+export function DashboardPage() {
+  return (
+    <Page title="Reading dashboard">
+      <RequireAuth>
+        <ReadData<DashboardData> url="/api/dashboard" authed>
+          {data => (
+            <>
+              <p>Saved: {data.totalSaved} · Rated: {data.totalRated} · Average: {data.averageRating ?? 'Not rated yet'}</p>
+              <h2>Reading status</h2>
+              {/* How many books sit on each shelf. */}
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={readingSeries(data)}>
+                    <XAxis dataKey="name"/>
+                    <YAxis allowDecimals={false}/>
+                    <Tooltip/>
+                    <Bar dataKey="count" fill="#2563eb"/>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <h2>Rating distribution</h2>
+              {/* How many books the user gave each star rating. */}
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={ratingSeries(data)}>
+                    <XAxis dataKey="rating"/>
+                    <YAxis allowDecimals={false}/>
+                    <Tooltip/>
+                    <Bar dataKey="count" fill="#2563eb"/>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <h2>Recently saved</h2>
+              <BookList books={data.recentlySaved.map(entry => entry.book)}/>
+            </>
+          )}
+        </ReadData>
+      </RequireAuth>
+    </Page>
+  );
 }
