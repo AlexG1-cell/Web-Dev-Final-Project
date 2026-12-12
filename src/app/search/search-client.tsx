@@ -9,6 +9,21 @@ const PAGE_SIZE = 20;
 const BUTTON_STYLES =
   "rounded border px-3 py-2 transition-opacity disabled:cursor-not-allowed disabled:opacity-40";
 
+// One finished search, tagged with the search it belongs to.
+//
+// The tag is what lets us tell a current result from a stale one. Without it we
+// would have to clear the old books by hand every time the search changed, and
+// clearing state inside an effect is what React now warns about.
+type SearchResult = {
+  // Which query and page these books are for. Empty means nothing searched yet.
+  key: string;
+  books: Book[];
+  hasMore: boolean;
+  error: string | null;
+};
+
+const NO_RESULT: SearchResult = { key: "", books: [], hasMore: false, error: null };
+
 export default function SearchClient() {
   const router = useRouter();
   const pathname = usePathname();
@@ -17,15 +32,37 @@ export default function SearchClient() {
   const query = searchParams.get("q") ?? "";
   const offset = Number(searchParams.get("offset") ?? "0");
 
+  // What the user has typed. Starts from the URL so a shared link fills the box.
   const [input, setInput] = useState(query);
-  const [books, setBooks] = useState<Book[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  // The query the box was last synced to, so we can tell when the URL changed
+  // underneath us (back button, a shared link) rather than from typing.
+  const [syncedQuery, setSyncedQuery] = useState(query);
+
+  // The most recent finished search.
+  const [result, setResult] = useState<SearchResult>(NO_RESULT);
+
+  // The search the UI should be showing right now. Empty when the box is empty.
+  const key = query === "" ? "" : `${query}:${offset}`;
+
+  // Put the typed text back in step with the URL when the URL changes on its own.
+  // Done during render, which React prefers over an effect: it happens before
+  // anything is painted, so the box never flashes the old text.
+  if (query !== syncedQuery) {
+    setSyncedQuery(query);
     setInput(query);
-  }, [query]);
+  }
+
+  // Everything below is worked out from the URL and the stored result, so there
+  // is nothing to reset when the search changes. A result whose tag does not
+  // match the current search is stale and simply not shown.
+  const matches = result.key === key && key !== "";
+  const books = matches ? result.books : [];
+  const hasMore = matches ? result.hasMore : false;
+  const error = matches ? result.error : null;
+
+  // We are loading whenever something is searched but its result has not arrived.
+  const loading = key !== "" && !matches;
 
   // Write search text to the URL after the user pauses typing.
   useEffect(() => {
@@ -51,46 +88,42 @@ export default function SearchClient() {
 
   // Fetch results whenever the URL's query or page offset changes.
   useEffect(() => {
-    if (!query) {
-      setBooks([]);
-      setHasMore(false);
-      setError(null);
-      setLoading(false);
-      return;
-    }
+    // Nothing in the box, so there is nothing to ask for.
+    if (key === "") return;
 
+    // Guards against an older, slower request overwriting a newer one.
     let active = true;
-    setLoading(true);
-    setError(null);
 
     searchBooks({ q: query, limit: PAGE_SIZE, offset })
-      .then((result) => {
+      .then((response) => {
         if (!active) return;
 
-        if (!result.ok) {
-          setBooks([]);
-          setHasMore(false);
-          setError(result.error.message);
+        if (!response.ok) {
+          setResult({ key, books: [], hasMore: false, error: response.error.message });
           return;
         }
 
-        setBooks(result.data);
-        setHasMore(result.meta?.hasMore ?? false);
+        setResult({
+          key,
+          books: response.data,
+          hasMore: response.meta?.hasMore ?? false,
+          error: null,
+        });
       })
       .catch((cause: unknown) => {
         if (!active) return;
-        setBooks([]);
-        setHasMore(false);
-        setError(cause instanceof Error ? cause.message : "Search failed.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        setResult({
+          key,
+          books: [],
+          hasMore: false,
+          error: cause instanceof Error ? cause.message : "Search failed.",
+        });
       });
 
     return () => {
       active = false;
     };
-  }, [query, offset]);
+  }, [key, query, offset]);
 
   function changePage(nextOffset: number) {
     const params = new URLSearchParams(searchParams.toString());
