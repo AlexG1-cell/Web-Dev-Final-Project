@@ -97,8 +97,28 @@ export function DetailPage({ id }: { id: string }) {
     </Page>
   );
 }
+// One recommended book, with its strongest one or two reasons.
+function RecommendationList({ recommendations }: { recommendations: Recommendation[] }) {
+  if (!recommendations.length) return <p>No recommendations found.</p>;
+  return <>{recommendations.map(item => <section key={item.book.id}><BookList books={[item.book]}/><p>{item.reasons.slice(0,2).map(reason => reason.label).join(' · ')}</p></section>)}</>;
+}
+type PersonalRecommendations = { recommendations: Recommendation[]; seededFrom: { id: string; title: string }[]; reason: string | null };
+// With no book chosen: a signed-in user gets suggestions built from their own
+// saved and rated books; a visitor is pointed to search or to log in.
+function PersonalRecommendationsSection() {
+  const { user, loading } = useAuth();
+  if (loading) return <p role="status">Loading…</p>;
+  if (!user) return <p>Choose a book from <Link href="/search">Search</Link> to discover similar books, or <Link href="/login?next=%2Frecommendations" className="underline">log in</Link> to get recommendations based on your library.</p>;
+  return <ReadData<PersonalRecommendations> url="/api/recommendations/personal" authed>{data =>
+    // An empty library is not an error: the route sends a sentence to show instead.
+    data.reason ? <p>{data.reason} Start with <Link href="/search" className="underline">Search</Link>.</p> : <>
+      {data.seededFrom.length > 0 && <p>Because you saved {data.seededFrom.map(seed => seed.title).join(', ')}</p>}
+      <RecommendationList recommendations={data.recommendations}/>
+    </>
+  }</ReadData>;
+}
 export function RecommendationsPage({ bookId }: { bookId: string }) {
-  return <Page title="Recommendations">{bookId ? <ReadData<{recommendations: Recommendation[]}> url={`/api/recommendations?bookId=${encodeURIComponent(bookId)}`}>{data => data.recommendations.length ? data.recommendations.map(item => <section key={item.book.id}><BookList books={[item.book]}/><p>{item.reasons.slice(0,2).map(reason => reason.label).join(' · ')}</p></section>) : <p>No recommendations found.</p>}</ReadData> : <p>Choose a book from <Link href="/search">Search</Link> to discover similar books.</p>}</Page>;
+  return <Page title="Recommendations">{bookId ? <ReadData<{recommendations: Recommendation[]}> url={`/api/recommendations?bookId=${encodeURIComponent(bookId)}`}>{data => <RecommendationList recommendations={data.recommendations}/>}</ReadData> : <PersonalRecommendationsSection/>}</Page>;
 }
 
 // The signed-in user's saved books.
