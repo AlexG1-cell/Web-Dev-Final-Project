@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 // The navbar sits in the shared layout, so no page can tell it which link is current.
 import { usePathname } from "next/navigation";
-import { useUserAuth } from "../_utils/auth-context";
+import { useAuth } from "@/context/AuthContext";
 
 const links = [
   { href: "/", label: "Home" },
@@ -14,7 +14,7 @@ const links = [
 ];
 
 export default function Navbar() {
-  const { user, loading, logOut } = useUserAuth();
+  const { user, loading, logout } = useAuth();
   const pathname = usePathname();
   const [query, setQuery] = useState("");
 
@@ -118,7 +118,7 @@ export default function Navbar() {
             </Link>
             <button
               type="button"
-              onClick={logOut}
+              onClick={logout}
               className="rounded-lg px-3 py-2 text-sm font-medium text-ink-muted hover:text-ink"
             >
               Log out
