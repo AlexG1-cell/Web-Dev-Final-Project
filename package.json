@@ -11,7 +11,8 @@
     "check-keys": "node --env-file=.env.local scripts/check-keys.mjs"
   },
   "overrides": {
-    "@grpc/grpc-js": "^1.14.7"
+    "@grpc/grpc-js": "^1.14.7",
+    "jose": "^5.10.0"
   },
   "dependencies": {
     "firebase": "^13.4.0",
